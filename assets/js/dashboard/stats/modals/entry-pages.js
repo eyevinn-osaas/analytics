@@ -1,55 +1,84 @@
-import React, { useCallback } from "react";
+import React, { useCallback } from 'react'
 import Modal from './modal'
-import { hasGoalFilter, isRealTimeDashboard } from "../../util/filters";
-import { addFilter } from '../../query'
-import BreakdownModal from "./breakdown-modal";
+import {
+  hasConversionGoalFilter,
+  isRealTimeDashboard
+} from '../../util/filters'
+import { addFilter, revenueAvailable } from '../../query'
+import BreakdownModal from './breakdown-modal'
 import * as metrics from '../reports/metrics'
-import * as url from '../../util/url';
-import { useQueryContext } from "../../query-context";
-import { useSiteContext } from "../../site-context";
-import { SortDirection } from "../../hooks/use-order-by";
+import * as url from '../../util/url'
+import { useQueryContext } from '../../query-context'
+import { useSiteContext } from '../../site-context'
+import { SortDirection } from '../../hooks/use-order-by'
 
 function EntryPagesModal() {
-  const { query } = useQueryContext();
-  const site = useSiteContext();
+  const { query } = useQueryContext()
+  const site = useSiteContext()
+
+  /*global BUILD_EXTRA*/
+  const showRevenueMetrics = BUILD_EXTRA && revenueAvailable(query, site)
 
   const reportInfo = {
-    title: 'Entry Pages',
+    title: 'Entry pages',
     dimension: 'entry_page',
     endpoint: url.apiPath(site, '/entry-pages'),
     dimensionLabel: 'Entry page',
-    defaultOrder: ["visitors", SortDirection.desc]
+    defaultOrder: ['visitors', SortDirection.desc]
   }
 
-  const getFilterInfo = useCallback((listItem) => {
-    return {
-      prefix: reportInfo.dimension,
-      filter: ["is", reportInfo.dimension, [listItem.name]]
-    }
-  }, [reportInfo.dimension])
+  const getFilterInfo = useCallback(
+    (listItem) => {
+      return {
+        prefix: reportInfo.dimension,
+        filter: ['is', reportInfo.dimension, [listItem.name]]
+      }
+    },
+    [reportInfo.dimension]
+  )
 
-  const addSearchFilter = useCallback((query, searchString) => {
-    return addFilter(query, ['contains', reportInfo.dimension, [searchString]])
-  }, [reportInfo.dimension])
+  const addSearchFilter = useCallback(
+    (query, searchString) => {
+      return addFilter(query, [
+        'contains',
+        reportInfo.dimension,
+        [searchString],
+        { case_sensitive: false }
+      ])
+    },
+    [reportInfo.dimension]
+  )
 
   function chooseMetrics() {
-    if (hasGoalFilter(query)) {
+    if (hasConversionGoalFilter(query)) {
       return [
         metrics.createTotalVisitors(),
-        metrics.createVisitors({ renderLabel: (_query) => 'Conversions', width: 'w-28' }),
-        metrics.createConversionRate()
-      ]
+        metrics.createVisitors({
+          renderLabel: (_query) => 'Conversions',
+          width: 'w-28'
+        }),
+        metrics.createConversionRate(),
+        showRevenueMetrics && metrics.createTotalRevenue(),
+        showRevenueMetrics && metrics.createAverageRevenue()
+      ].filter((metric) => !!metric)
     }
 
     if (isRealTimeDashboard(query)) {
       return [
-        metrics.createVisitors({ renderLabel: (_query) => 'Current visitors', width: 'w-36' })
+        metrics.createVisitors({
+          renderLabel: (_query) => 'Current visitors',
+          width: 'w-32'
+        })
       ]
     }
 
     return [
-      metrics.createVisitors({ renderLabel: (_query) => "Visitors" }),
-      metrics.createVisits({ renderLabel: (_query) => "Total Entrances", width: 'w-36' }),
+      metrics.createVisitors({ renderLabel: (_query) => 'Visitors' }),
+      metrics.createVisits({
+        renderLabel: (_query) => 'Total entrances',
+        width: 'w-32'
+      }),
+      metrics.createBounceRate(),
       metrics.createVisitDuration()
     ]
   }

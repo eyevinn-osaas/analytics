@@ -4,47 +4,32 @@ defmodule Plausible.Billing.Quota do
   """
 
   use Plausible
-  alias Plausible.Users
-  alias Plausible.Auth.User
-  alias Plausible.Billing.{Plan, Plans, EnterprisePlan}
-  alias Plausible.Billing.Quota.{Usage, Limits}
+  alias Plausible.Billing.{EnterprisePlan, Plan}
+  alias Plausible.Billing.Quota.Limits
+
+  @type cycle() :: :current_cycle | :last_cycle | :penultimate_cycle
+
+  @type cycles_usage() :: %{cycle() => usage_cycle()}
+
+  @type usage_cycle() :: %{
+          date_range: Date.Range.t(),
+          pageviews: non_neg_integer(),
+          custom_events: non_neg_integer(),
+          total: non_neg_integer()
+        }
 
   @doc """
-  Enterprise plans are always allowed to add more sites (even when
-  over limit) to avoid service disruption. Their usage is checked
-  in a background job instead (see `check_usage.ex`).
-  """
-  def ensure_can_add_new_site(user) do
-    user = Users.with_subscription(user)
-
-    case Plans.get_subscription_plan(user.subscription) do
-      %EnterprisePlan{} ->
-        :ok
-
-      _ ->
-        usage = Usage.site_usage(user)
-        limit = Limits.site_limit(user)
-
-        if below_limit?(usage, limit), do: :ok, else: {:error, {:over_limit, limit}}
-    end
-  end
-
-  @doc """
-  Ensures that the given user (or the usage map) is within the limits
+  Ensures that the given usage map is within the limits
   of the given plan.
 
   An `opts` argument can be passed with `ignore_pageview_limit: true`
   which bypasses the pageview limit check and returns `:ok` as long as
   the other limits are not exceeded.
   """
-  @spec ensure_within_plan_limits(User.t() | map(), struct() | atom() | nil, Keyword.t()) ::
+  @spec ensure_within_plan_limits(map(), struct() | atom() | nil, Keyword.t()) ::
           :ok | {:error, Limits.over_limits_error()}
-  def ensure_within_plan_limits(user_or_usage, plan, opts \\ [])
 
-  def ensure_within_plan_limits(%User{} = user, %plan_mod{} = plan, opts)
-      when plan_mod in [Plan, EnterprisePlan] do
-    ensure_within_plan_limits(Usage.usage(user), plan, opts)
-  end
+  def ensure_within_plan_limits(usage, plan_mod, opts \\ [])
 
   def ensure_within_plan_limits(usage, %plan_mod{} = plan, opts)
       when plan_mod in [Plan, EnterprisePlan] do
@@ -66,21 +51,34 @@ defmodule Plausible.Billing.Quota do
   end
 
   @doc """
-  Suggests a suitable tier (Growth or Business) for the given usage map.
+  Suggests a suitable tier (Starter, Growth or Business) for the given usage map.
 
   If even the highest Business plan does not accommodate the usage, then
   `:custom` is returned. This means that this kind of usage should get on
   a custom plan.
 
+  To avoid confusion, we do not recommend a lower tier for customers that
+  are already on a higher tier (even if their usage is low enough).
+
   `nil` is returned if the usage is not eligible for upgrade.
   """
-  def suggest_tier(usage, highest_growth_plan, highest_business_plan) do
-    if eligible_for_upgrade?(usage) do
-      cond do
-        usage_fits_plan?(usage, highest_growth_plan) -> :growth
-        usage_fits_plan?(usage, highest_business_plan) -> :business
-        true -> :custom
-      end
+  def suggest_tier(usage, highest_starter, highest_growth, highest_business, owned_tier) do
+    cond do
+      not eligible_for_upgrade?(usage) ->
+        nil
+
+      not is_nil(highest_starter) and usage_fits_plan?(usage, highest_starter) and
+          owned_tier not in [:business, :growth] ->
+        :starter
+
+      usage_fits_plan?(usage, highest_growth) and owned_tier != :business ->
+        :growth
+
+      usage_fits_plan?(usage, highest_business) ->
+        :business
+
+      true ->
+        :custom
     end
   end
 
@@ -94,9 +92,16 @@ defmodule Plausible.Billing.Quota do
   end
 
   defp exceeded_limits(usage, plan, opts) do
+    site_limit_exceeded? =
+      if opts[:skip_site_limit_check?] do
+        false
+      else
+        not within_limit?(usage.sites, plan.site_limit)
+      end
+
     for {limit, exceeded?} <- [
           {:team_member_limit, not within_limit?(usage.team_members, plan.team_member_limit)},
-          {:site_limit, not within_limit?(usage.sites, plan.site_limit)},
+          {:site_limit, site_limit_exceeded?},
           {:monthly_pageview_limit,
            exceeds_monthly_pageview_limit?(usage.monthly_pageviews, plan, opts)}
         ],
@@ -121,13 +126,14 @@ defmodule Plausible.Billing.Quota do
     end
   end
 
-  @spec exceeds_last_two_usage_cycles?(Usage.cycles_usage(), non_neg_integer()) :: boolean()
+  @spec exceeds_last_two_usage_cycles?(cycles_usage(), non_neg_integer()) ::
+          boolean()
   def exceeds_last_two_usage_cycles?(cycles_usage, allowed_volume) do
     exceeded = exceeded_cycles(cycles_usage, allowed_volume)
     :penultimate_cycle in exceeded && :last_cycle in exceeded
   end
 
-  @spec exceeded_cycles(Usage.cycles_usage(), non_neg_integer()) :: list()
+  @spec exceeded_cycles(cycles_usage(), non_neg_integer()) :: list()
   def exceeded_cycles(cycles_usage, allowed_volume) do
     limit = Limits.pageview_limit_with_margin(allowed_volume)
 

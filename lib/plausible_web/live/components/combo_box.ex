@@ -7,7 +7,8 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
   which can be searched by typing in the input field.
 
   The component renders an input field with a dropdown anchor and a
-  hidden input field for submitting the selected value.
+  hidden input field for submitting the selected value. In order to remain
+  functional, the component must be embedded in a `<form/>`.
 
   The number of options displayed in the dropdown is limited to 15
   by default but can be customized. When a user types into the input
@@ -50,10 +51,10 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
       if connected?(socket) do
         socket
         |> assign_options()
-        |> assign_suggestions()
       else
         socket
       end
+      |> assign_suggestions(assigns[:suggestions])
 
     {:ok, socket}
   end
@@ -75,11 +76,6 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
   attr(:on_selection_made, :any)
 
   def render(assigns) do
-    assigns =
-      assign_new(assigns, :suggestions, fn ->
-        Enum.take(assigns.options, suggestions_limit(assigns))
-      end)
-
     ~H"""
     <div
       id={"input-picker-main-#{@id}"}
@@ -94,7 +90,7 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
       <div class="relative w-full">
         <div
           @click.away="close"
-          class="pl-2 pr-8 py-1 w-full dark:bg-gray-900 dark:text-gray-300 rounded-md shadow-sm border border-gray-300 dark:border-gray-700 focus-within:border-indigo-500 focus-within:ring-1 focus-within:ring-indigo-500"
+          class="pl-2 pr-8 py-1 w-full dark:bg-gray-750 dark:text-gray-300 rounded-md shadow-xs border border-gray-300 dark:border-gray-750 focus-within:outline-none focus-within:ring-3 focus-within:ring-indigo-500/20 dark:focus-within:ring-indigo-500/25 focus-within:border-indigo-500"
         >
           <input
             type="text"
@@ -109,13 +105,18 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
             phx-target={@myself}
             phx-debounce={200}
             value={@display_value}
-            class="text-sm [&.phx-change-loading+svg.spinner]:block border-none py-1 px-1 p-0 w-full inline-block rounded-md focus:outline-none focus:ring-0"
+            class="text-sm [&.phx-change-loading+svg.spinner]:block border-none py-1.5 px-1.5 w-full inline-block rounded-md focus:outline-hidden focus:ring-0"
             style="background-color: inherit;"
             required={@required}
           />
 
           <.spinner class="spinner hidden absolute inset-y-3 right-8" />
-          <.spinner x-show="selectionInProgress" class="spinner absolute inset-y-3 right-8" />
+          <.spinner
+            id={"selection-in-progress-#{@id}"}
+            phx-update="ignore"
+            x-show="selectionInProgress"
+            class="spinner absolute inset-y-3 right-8"
+          />
 
           <.dropdown_anchor id={@id} />
 
@@ -179,7 +180,8 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
       id={"dropdown-#{@ref}"}
       x-show="isOpen"
       x-ref="suggestions"
-      class="text-sm w-full dropdown z-50 absolute mt-1 max-h-60 overflow-auto rounded-md bg-white py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none dark:bg-gray-900"
+      class="text-sm w-full dropdown z-50 absolute mt-1 max-h-60 overflow-auto rounded-md bg-white py-1 text-base shadow-lg ring-1/5 ring-black focus:outline-hidden dark:bg-gray-800"
+      style="display: none;"
     >
       <.option
         :if={display_creatable_option?(assigns)}
@@ -240,7 +242,7 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
         @creatable && "creatable"
       ]}
       @mouseenter={"setFocus(#{@idx})"}
-      x-bind:class={ "{'text-white bg-indigo-500': focus === #{@idx}}" }
+      x-bind:class={ "{'bg-gray-100 dark:bg-gray-700': focus === #{@idx}}" }
       id={"dropdown-#{@ref}-option-#{@idx}"}
     >
       <a
@@ -253,9 +255,9 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
         class="block truncate py-2 px-3"
       >
         <%= if @creatable do %>
-          Create "<%= @display_value %>"
+          Create "{@display_value}"
         <% else %>
-          <%= @display_value %>
+          {@display_value}
         <% end %>
       </a>
     </li>
@@ -350,15 +352,17 @@ defmodule PlausibleWeb.Live.Components.ComboBox do
     end)
   end
 
-  defp assign_suggestions(socket) do
-    if socket.assigns[:suggestions] do
-      assign(
-        socket,
-        suggestions: Enum.take(socket.assigns.suggestions, suggestions_limit(socket.assigns))
-      )
-    else
-      socket
-    end
+  defp assign_suggestions(socket, nil = _suggestions_from_update) do
+    suggestions =
+      socket.assigns
+      |> Map.get(:options, [])
+      |> Enum.take(suggestions_limit(socket.assigns))
+
+    assign(socket, suggestions: suggestions)
+  end
+
+  defp assign_suggestions(socket, _suggestions_from_update) do
+    socket
   end
 
   defp select_default(socket) do

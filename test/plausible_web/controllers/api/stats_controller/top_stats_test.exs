@@ -4,7 +4,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
   @user_id Enum.random(1000..9999)
 
   describe "GET /api/stats/top-stats - default" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "returns graph_metric key for graphable top stats", %{conn: conn, site: site} do
       [visitors, visits, pageviews, views_per_visit, bounce_rate, visit_duration] =
@@ -168,6 +168,12 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:00:00]
         ),
+        build(:engagement,
+          pathname: "/pageA",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 199_000
+        ),
         build(:pageview,
           pathname: "/pageB",
           user_id: @user_id,
@@ -176,10 +182,16 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview,
           pathname: "/pageA",
           timestamp: ~N[2021-01-01 00:15:00]
+        ),
+        build(:engagement,
+          pathname: "/pageA",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 1_000
         )
       ])
 
-      filters = Jason.encode!(%{page: "/pageA"})
+      filters = Jason.encode!([[:is, "event:page", ["/pageA"]]])
 
       conn =
         get(
@@ -189,7 +201,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Time on page", "value" => 900, "graph_metric" => "time_on_page"} in res[
+      assert %{"name" => "Time on page", "value" => 200, "graph_metric" => "time_on_page"} in res[
                "top_stats"
              ]
     end
@@ -204,23 +216,47 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:00:00]
         ),
+        build(:engagement,
+          pathname: "/pageA",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 199_000
+        ),
         build(:pageview,
           pathname: "/pageB",
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:15:00]
+        ),
+        build(:engagement,
+          pathname: "/pageB",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 20_000
         ),
         build(:pageview,
           pathname: "/pageC",
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:16:00]
         ),
+        build(:engagement,
+          pathname: "/pageC",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:16:00],
+          engagement_time: 30_000
+        ),
         build(:pageview,
           pathname: "/pageA",
-          timestamp: ~N[2021-01-01 00:15:00]
+          timestamp: ~N[2021-01-01 00:17:00]
+        ),
+        build(:engagement,
+          pathname: "/pageA",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:17:00],
+          engagement_time: 1_000
         )
       ])
 
-      filters = Jason.encode!(%{page: "/pageA|/pageB"})
+      filters = Jason.encode!([[:is, "event:page", ["/pageA", "/pageB"]]])
 
       conn =
         get(
@@ -230,7 +266,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Time on page", "value" => 480, "graph_metric" => "time_on_page"} in res[
+      assert %{"name" => "Time on page", "value" => 220, "graph_metric" => "time_on_page"} in res[
                "top_stats"
              ]
     end
@@ -245,23 +281,47 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:00:00]
         ),
+        build(:engagement,
+          pathname: "/pageA",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 199_000
+        ),
         build(:pageview,
           pathname: "/pageB",
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:15:00]
+        ),
+        build(:engagement,
+          pathname: "/pageB",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 20_000
         ),
         build(:pageview,
           pathname: "/pageC",
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:16:00]
         ),
+        build(:engagement,
+          pathname: "/pageC",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:16:00],
+          engagement_time: 30_000
+        ),
         build(:pageview,
           pathname: "/pageA",
-          timestamp: ~N[2021-01-01 00:15:00]
+          timestamp: ~N[2021-01-01 00:17:00]
+        ),
+        build(:engagement,
+          pathname: "/pageA",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:17:00],
+          engagement_time: 1_000
         )
       ])
 
-      filters = Jason.encode!(%{page: "!/pageA|/pageC"})
+      filters = Jason.encode!([["is_not", "event:page", ["/pageA", "/pageC"]]])
 
       conn =
         get(
@@ -271,12 +331,12 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Time on page", "value" => 60, "graph_metric" => "time_on_page"} in res[
+      assert %{"name" => "Time on page", "value" => 20, "graph_metric" => "time_on_page"} in res[
                "top_stats"
              ]
     end
 
-    test "calculates time on page when filtered for multiple wildcard pages", %{
+    test "calculates time on page when filtered for multiple contains pages", %{
       conn: conn,
       site: site
     } do
@@ -286,24 +346,48 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:00:00]
         ),
+        build(:engagement,
+          pathname: "/blog/post-1",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 100_000
+        ),
         build(:pageview,
           pathname: "/about",
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:15:00]
         ),
-        build(:pageview,
-          pathname: "/articles/post-1",
-          user_id: 321,
-          timestamp: ~N[2021-01-01 00:15:00]
+        build(:engagement,
+          pathname: "/about",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:16:00],
+          engagement_time: 20_000
         ),
         build(:pageview,
-          pathname: "/",
+          pathname: "/articles/post-1",
           user_id: 321,
           timestamp: ~N[2021-01-01 00:16:00]
+        ),
+        build(:engagement,
+          pathname: "/articles/post-1",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:17:00],
+          engagement_time: 30_000
+        ),
+        build(:pageview,
+          pathname: "/",
+          user_id: 321,
+          timestamp: ~N[2021-01-01 00:17:00]
+        ),
+        build(:engagement,
+          pathname: "/",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:17:30],
+          engagement_time: 3_000
         )
       ])
 
-      filters = Jason.encode!(%{page: "/blog/**|/articles/**"})
+      filters = Jason.encode!([[:contains, "event:page", ["/blog/", "/articles/"]]])
 
       conn =
         get(
@@ -313,41 +397,63 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Time on page", "value" => 480, "graph_metric" => "time_on_page"} in res[
+      assert %{"name" => "Time on page", "value" => 130, "graph_metric" => "time_on_page"} in res[
                "top_stats"
              ]
     end
 
-    test "calculates time on page when filtered for multiple negated wildcard pages", %{
+    test "calculates time on page when filtered for multiple negated contains pages", %{
       conn: conn,
       site: site
     } do
       populate_stats(site, [
         build(:pageview,
           pathname: "/blog/post-1",
-          timestamp: ~N[2021-01-01 00:00:00]
-        ),
-        build(:pageview,
-          pathname: "/",
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:engagement,
+          pathname: "/blog/post-1",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:15:00],
+          engagement_time: 100_000
         ),
         build(:pageview,
           pathname: "/about",
           user_id: @user_id,
-          timestamp: ~N[2021-01-01 00:10:00]
+          timestamp: ~N[2021-01-01 00:15:00]
         ),
-        build(:pageview,
-          pathname: "/",
-          timestamp: ~N[2021-01-01 00:00:00]
+        build(:engagement,
+          pathname: "/about",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:16:00],
+          engagement_time: 20_000
         ),
         build(:pageview,
           pathname: "/articles/post-1",
-          timestamp: ~N[2021-01-01 00:10:00]
+          user_id: 321,
+          timestamp: ~N[2021-01-01 00:16:00]
+        ),
+        build(:engagement,
+          pathname: "/articles/post-1",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:17:00],
+          engagement_time: 30_000
+        ),
+        build(:pageview,
+          pathname: "/",
+          user_id: 321,
+          timestamp: ~N[2021-01-01 00:17:00]
+        ),
+        build(:engagement,
+          pathname: "/",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:17:30],
+          engagement_time: 3_000
         )
       ])
 
-      filters = Jason.encode!(%{page: "!/blog/**|/articles/**"})
+      filters = Jason.encode!([["contains_not", "event:page", ["/blog/", "/articles/"]]])
 
       conn =
         get(
@@ -357,26 +463,9 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Time on page", "value" => 600, "graph_metric" => "time_on_page"} in res[
+      assert %{"name" => "Time on page", "value" => 23, "graph_metric" => "time_on_page"} in res[
                "top_stats"
              ]
-    end
-
-    test "doesn't calculate time on page with only single page visits", %{conn: conn, site: site} do
-      populate_stats(site, [
-        build(:pageview, pathname: "/", user_id: @user_id, timestamp: ~N[2021-01-01 00:00:00]),
-        build(:pageview, pathname: "/", user_id: @user_id, timestamp: ~N[2021-01-01 00:10:00])
-      ])
-
-      filters = Jason.encode!(%{page: "/"})
-      path = "/api/stats/#{site.domain}/top-stats?period=day&date=2021-01-01&filters=#{filters}"
-
-      assert %{"name" => "Time on page", "value" => 0, "graph_metric" => "time_on_page"} ==
-               conn
-               |> get(path)
-               |> json_response(200)
-               |> Map.fetch!("top_stats")
-               |> Enum.find(&(&1["name"] == "Time on page"))
     end
 
     test "bounce_rate is 0 when the page in filter was never a landing page", %{
@@ -388,7 +477,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, pathname: "/", user_id: @user_id, timestamp: ~N[2021-01-01 00:10:00])
       ])
 
-      filters = Jason.encode!(%{page: "/"})
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
       path = "/api/stats/#{site.domain}/top-stats?period=day&date=2021-01-01&filters=#{filters}"
 
       assert %{"name" => "Bounce rate", "value" => 0, "graph_metric" => "bounce_rate"} ==
@@ -404,7 +493,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, pathname: "/")
       ])
 
-      filters = Jason.encode!(%{page: "/"})
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
       path = "/api/stats/#{site.domain}/top-stats?&filters=#{filters}"
 
       assert %{"name" => "Time on page", "value" => 0, "graph_metric" => "time_on_page"} ==
@@ -414,70 +503,35 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
                |> Map.fetch!("top_stats")
                |> Enum.find(&(&1["name"] == "Time on page"))
     end
-
-    test "ignores page refresh when calculating time on page", %{conn: conn, site: site} do
-      populate_stats(site, [
-        build(:pageview, user_id: @user_id, timestamp: ~N[2021-01-01 00:00:00], pathname: "/"),
-        build(:pageview, user_id: @user_id, timestamp: ~N[2021-01-01 00:01:00], pathname: "/"),
-        build(:pageview, user_id: @user_id, timestamp: ~N[2021-01-01 00:02:00], pathname: "/"),
-        build(:pageview, user_id: @user_id, timestamp: ~N[2021-01-01 00:03:00], pathname: "/exit")
-      ])
-
-      filters = Jason.encode!(%{page: "/"})
-      path = "/api/stats/#{site.domain}/top-stats?period=day&date=2021-01-01&filters=#{filters}"
-
-      assert %{
-               "name" => "Time on page",
-               "value" => _three_minutes = 180,
-               "graph_metric" => "time_on_page"
-             } ==
-               conn
-               |> get(path)
-               |> json_response(200)
-               |> Map.fetch!("top_stats")
-               |> Enum.find(&(&1["name"] == "Time on page"))
-    end
-
-    test "averages time on page over unique transitions across sessions", %{
-      conn: conn,
-      site: site
-    } do
-      # ┌─p──┬─p2─┬─minus(t2, t)─┬──s─┐
-      # │ /a │ /b │          100 │ s1 │
-      # │ /a │ /d │          100 │ s2 │ <- these two get treated
-      # │ /a │ /d │            0 │ s2 │ <- as single page transition
-      # └────┴────┴──────────────┴────┘
-      # so that time_on_page(a)=(100+100)/uniq(transition)=200/2=100
-
-      s1 = @user_id
-      s2 = @user_id + 1
-
-      now = ~N[2021-01-01 00:00:00]
-      later = fn seconds -> NaiveDateTime.add(now, seconds) end
-
-      populate_stats(site, [
-        build(:pageview, user_id: s1, timestamp: now, pathname: "/a"),
-        build(:pageview, user_id: s1, timestamp: later.(100), pathname: "/b"),
-        build(:pageview, user_id: s2, timestamp: now, pathname: "/a"),
-        build(:pageview, user_id: s2, timestamp: later.(100), pathname: "/d"),
-        build(:pageview, user_id: s2, timestamp: later.(100), pathname: "/a"),
-        build(:pageview, user_id: s2, timestamp: later.(100), pathname: "/d")
-      ])
-
-      filters = Jason.encode!(%{page: "/a"})
-      path = "/api/stats/#{site.domain}/top-stats?period=day&date=2021-01-01&filters=#{filters}"
-
-      assert %{"name" => "Time on page", "value" => 100, "graph_metric" => "time_on_page"} ==
-               conn
-               |> get(path)
-               |> json_response(200)
-               |> Map.fetch!("top_stats")
-               |> Enum.find(&(&1["name"] == "Time on page"))
-    end
   end
 
   describe "GET /api/stats/top-stats - with imported data" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [
+      :create_user,
+      :log_in,
+      :create_site,
+      :create_legacy_site_import
+    ]
+
+    test "puts scroll depth warning code", %{conn: conn, site: site} do
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/top-stats?period=day&date=2021-01-01&filters=#{filters}&with_imported=true"
+        )
+
+      %{"top_stats" => top_stats, "meta" => meta} = json_response(conn, 200)
+
+      assert meta["metric_warnings"]["scroll_depth"]["code"] == "no_imported_scroll_depth"
+
+      assert %{
+               "graph_metric" => "scroll_depth",
+               "name" => "Scroll depth",
+               "value" => nil
+             } in top_stats
+    end
 
     test "returns divisible metrics as 0 when no stats exist", %{
       site: site,
@@ -581,7 +635,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:imported_locations, country: "US", date: ~D[2021-01-01], visitors: 999)
       ])
 
-      filters = Jason.encode!(%{country: "EE|FR"})
+      filters = Jason.encode!([[:is, "visit:country", ["EE", "FR"]]])
       q = "?period=day&date=2021-01-01&with_imported=true&filters=#{filters}"
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats#{q}")
@@ -602,11 +656,14 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
              ]
     end
 
-    test ":is filter on page returns only visitors, visits and pageviews", %{
+    test ":is filter on page returns only visitors, visits, pageviews and scroll_depth", %{
       conn: conn,
       site: site
     } do
-      populate_stats(site, [
+      site_import =
+        insert(:site_import, site: site, start_date: ~D[2021-01-01], has_scroll_depth: true)
+
+      populate_stats(site, site_import.id, [
         build(:pageview,
           pathname: "/",
           user_id: @user_id,
@@ -627,7 +684,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:imported_pages, page: "/ignored", date: ~D[2021-01-01], visitors: 999)
       ])
 
-      filters = Jason.encode!(%{page: "/"})
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
       q = "?period=day&date=2021-01-01&with_imported=true&filters=#{filters}"
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats#{q}")
@@ -637,13 +694,14 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       assert res["top_stats"] == [
                %{"name" => "Unique visitors", "value" => 2, "graph_metric" => "visitors"},
                %{"name" => "Total visits", "value" => 4, "graph_metric" => "visits"},
-               %{"name" => "Total pageviews", "value" => 36, "graph_metric" => "pageviews"}
+               %{"name" => "Total pageviews", "value" => 36, "graph_metric" => "pageviews"},
+               %{"name" => "Scroll depth", "value" => nil, "graph_metric" => "scroll_depth"}
              ]
     end
   end
 
   describe "GET /api/stats/top-stats - with_imported_switch info" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     setup context do
       insert(:site_import,
@@ -733,7 +791,10 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       site: site
     } do
       insert(:goal, site: site, event_name: "Signup")
-      filters = Jason.encode!(%{goal: "Signup", page: "/register"})
+
+      filters =
+        Jason.encode!([[:is, "event:goal", ["Signup"]], [:is, "event:page", ["/register"]]])
+
       q = "?period=day&date=2021-03-15&with_imported=true&filters=#{filters}"
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats#{q}")
@@ -777,13 +838,13 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
   end
 
   describe "GET /api/stats/top-stats - realtime" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "shows current visitors (last 5 minutes)", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: relative_time(minutes: -10)),
-        build(:pageview, timestamp: relative_time(minutes: -4)),
-        build(:pageview, timestamp: relative_time(minutes: -1))
+        build(:pageview, timestamp: relative_time(minute: -10)),
+        build(:pageview, timestamp: relative_time(minute: -4)),
+        build(:pageview, timestamp: relative_time(minute: -1))
       ])
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=realtime")
@@ -797,9 +858,9 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
     test "shows unique visitors (last 30 minutes)", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: relative_time(minutes: -45)),
-        build(:pageview, timestamp: relative_time(minutes: -25)),
-        build(:pageview, timestamp: relative_time(minutes: -1))
+        build(:pageview, timestamp: relative_time(minute: -45)),
+        build(:pageview, timestamp: relative_time(minute: -25)),
+        build(:pageview, timestamp: relative_time(minute: -1))
       ])
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=realtime")
@@ -815,10 +876,10 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
     test "shows pageviews (last 30 minutes)", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, user_id: @user_id, timestamp: relative_time(minutes: -45)),
-        build(:pageview, user_id: @user_id, timestamp: relative_time(minutes: -25)),
-        build(:pageview, user_id: @user_id, timestamp: relative_time(minutes: -20)),
-        build(:pageview, timestamp: relative_time(minutes: -1))
+        build(:pageview, user_id: @user_id, timestamp: relative_time(minute: -45)),
+        build(:pageview, user_id: @user_id, timestamp: relative_time(minute: -25)),
+        build(:pageview, user_id: @user_id, timestamp: relative_time(minute: -20)),
+        build(:pageview, timestamp: relative_time(minute: -1))
       ])
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=realtime")
@@ -832,13 +893,13 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
     test "shows current visitors (last 5 min) with goal filter", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: relative_time(minutes: -10)),
-        build(:pageview, timestamp: relative_time(minutes: -3)),
-        build(:event, name: "Signup", timestamp: relative_time(minutes: -2)),
-        build(:event, name: "Signup", timestamp: relative_time(minutes: -1))
+        build(:pageview, timestamp: relative_time(minute: -10)),
+        build(:pageview, timestamp: relative_time(minute: -3)),
+        build(:event, name: "Signup", timestamp: relative_time(minute: -2)),
+        build(:event, name: "Signup", timestamp: relative_time(minute: -1))
       ])
 
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=realtime&filters=#{filters}")
 
@@ -854,15 +915,15 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       site: site
     } do
       populate_stats(site, [
-        build(:event, name: "Signup", timestamp: relative_time(minutes: -45)),
-        build(:event, name: "Signup", timestamp: relative_time(minutes: -25)),
-        build(:event, name: "Signup", user_id: @user_id, timestamp: relative_time(minutes: -22)),
-        build(:event, name: "Signup", user_id: @user_id, timestamp: relative_time(minutes: -21)),
-        build(:event, name: "Signup", user_id: @user_id, timestamp: relative_time(minutes: -20))
+        build(:event, name: "Signup", timestamp: relative_time(minute: -45)),
+        build(:event, name: "Signup", timestamp: relative_time(minute: -25)),
+        build(:event, name: "Signup", user_id: @user_id, timestamp: relative_time(minute: -22)),
+        build(:event, name: "Signup", user_id: @user_id, timestamp: relative_time(minute: -21)),
+        build(:event, name: "Signup", user_id: @user_id, timestamp: relative_time(minute: -20))
       ])
 
       insert(:goal, site: site, event_name: "Signup")
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=realtime&filters=#{filters}")
 
@@ -883,15 +944,15 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
   end
 
   describe "GET /api/stats/top-stats - filters" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "returns graph_metric key for top stats with a page filter", %{
       conn: conn,
       site: site
     } do
-      filters = Jason.encode!(%{page: "/A"})
+      filters = Jason.encode!([[:is, "event:page", ["/A"]]])
 
-      [visitors, visits, pageviews, bounce_rate, time_on_page] =
+      [visitors, visits, pageviews, bounce_rate, time_on_page, scroll_depth] =
         conn
         |> get("/api/stats/#{site.domain}/top-stats?filters=#{filters}")
         |> json_response(200)
@@ -902,21 +963,21 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       assert %{"graph_metric" => "pageviews"} = pageviews
       assert %{"graph_metric" => "bounce_rate"} = bounce_rate
       assert %{"graph_metric" => "time_on_page"} = time_on_page
+      assert %{"graph_metric" => "scroll_depth"} = scroll_depth
     end
 
     test "returns graph_metric key for top stats with a goal filter", %{
       conn: conn,
       site: site
     } do
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
-      [unique_visitors, unique_conversions, total_conversions, cr] =
+      [unique_conversions, total_conversions, cr] =
         conn
         |> get("/api/stats/#{site.domain}/top-stats?filters=#{filters}")
         |> json_response(200)
         |> Map.get("top_stats")
 
-      assert %{"graph_metric" => "total_visitors"} = unique_visitors
       assert %{"graph_metric" => "visitors"} = unique_conversions
       assert %{"graph_metric" => "events"} = total_conversions
       assert %{"graph_metric" => "conversion_rate"} = cr
@@ -924,7 +985,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
     test "returns graph_metric key for top stats with a goal filter in realtime mode",
          %{conn: conn, site: site} do
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       [current_visitors, unique_conversions, total_conversions] =
         conn
@@ -944,7 +1005,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, country_code: "EE")
       ])
 
-      filters = Jason.encode!(%{country: "US"})
+      filters = Jason.encode!([[:is, "visit:country", ["US"]]])
 
       conn =
         get(
@@ -959,36 +1020,81 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
              ]
     end
 
-    test "page glob filter", %{conn: conn, site: site} do
+    test "returns scroll_depth with a page filter", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, pathname: "/index"),
-        build(:pageview, pathname: "/blog/post1"),
-        build(:pageview, pathname: "/blog/post2")
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 40),
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:10]),
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:20], scroll_depth: 60),
+        build(:pageview, user_id: 456, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 456, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 80)
       ])
 
-      filters = Jason.encode!(%{page: "/blog/**"})
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/top-stats?period=month&filters=#{filters}"
+          "/api/stats/#{site.domain}/top-stats?period=day&date=2021-01-01&filters=#{filters}"
         )
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Unique visitors", "value" => 2, "graph_metric" => "visitors"} in res[
+      assert %{"name" => "Scroll depth", "value" => 70, "graph_metric" => "scroll_depth"} in res[
                "top_stats"
              ]
     end
 
-    test "contains (~) filter", %{conn: conn, site: site} do
+    test "returns scroll_depth with a page filter with imported data", %{conn: conn, site: site} do
+      site_import =
+        insert(:site_import, site: site, start_date: ~D[2021-01-01], has_scroll_depth: true)
+
+      populate_stats(site, site_import.id, [
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 40),
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:10]),
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:20], scroll_depth: 60),
+        build(:pageview, user_id: 456, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 456, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 80),
+        build(:imported_pages,
+          page: "/",
+          date: ~D[2021-01-01],
+          visitors: 8,
+          total_scroll_depth: 410,
+          total_scroll_depth_visits: 8
+        ),
+        build(:imported_pages, page: "/", date: ~D[2021-01-02], visitors: 100)
+      ])
+
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/top-stats?period=7d&date=2021-01-07&filters=#{filters}&with_imported=true"
+        )
+
+      scroll_depth_stat =
+        conn
+        |> json_response(200)
+        |> Map.get("top_stats")
+        |> Enum.find(&(&1["name"] == "Scroll depth"))
+
+      assert scroll_depth_stat == %{
+               "name" => "Scroll depth",
+               "value" => 55,
+               "graph_metric" => "scroll_depth"
+             }
+    end
+
+    test "contains filter", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview, pathname: "/some-blog-post"),
         build(:pageview, pathname: "/blog/post1"),
         build(:pageview, pathname: "/another/post")
       ])
 
-      filters = Jason.encode!(%{page: "~blog"})
+      filters = Jason.encode!([[:contains, "event:page", ["blog"]]])
 
       conn =
         get(
@@ -1010,7 +1116,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, screen_size: "Mobile")
       ])
 
-      filters = Jason.encode!(%{screen: "Desktop"})
+      filters = Jason.encode!([[:is, "visit:screen", ["Desktop"]]])
 
       conn =
         get(
@@ -1042,7 +1148,11 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, screen_size: "Mobile", hostname: "blog.example.com")
       ])
 
-      filters = Jason.encode!(%{screen: "Desktop", hostname: "blog.example.com"})
+      filters =
+        Jason.encode!([
+          [:is, "visit:screen", ["Desktop"]],
+          [:is, "event:hostname", ["blog.example.com"]]
+        ])
 
       conn =
         get(
@@ -1069,7 +1179,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, browser: "Safari")
       ])
 
-      filters = Jason.encode!(%{browser: "Chrome"})
+      filters = Jason.encode!([[:is, "visit:browser", ["Chrome"]]])
 
       conn =
         get(
@@ -1091,7 +1201,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, operating_system: "Windows")
       ])
 
-      filters = Jason.encode!(%{os: "Mac"})
+      filters = Jason.encode!([[:is, "visit:os", ["Mac"]]])
 
       conn =
         get(
@@ -1126,7 +1236,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, timestamp: ~N[2021-01-01 00:10:00])
       ])
 
-      filters = Jason.encode!(%{source: "Google"})
+      filters = Jason.encode!([[:is, "visit:source", ["Google"]]])
 
       conn =
         get(
@@ -1149,7 +1259,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:pageview, pathname: "/")
       ])
 
-      filters = Jason.encode!(%{page: "/"})
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
 
       conn =
         get(
@@ -1169,11 +1279,15 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       populate_stats(site, [
         build(:pageview, pathname: "/index", hostname: "example.com"),
         build(:pageview, pathname: "/index", hostname: "example.com", user_id: @user_id),
-        build(:pageview, pathname: "/blog/post1", hostname: "blog.example.com", user_id: @user_id),
+        build(:pageview,
+          pathname: "/blog/post1",
+          hostname: "blog.example.com",
+          user_id: @user_id
+        ),
         build(:pageview, pathname: "/blog/post2", hostname: "blog.example.com")
       ])
 
-      filters = Jason.encode!(%{hostname: "example.com"})
+      filters = Jason.encode!([[:is, "event:hostname", ["example.com"]]])
 
       conn =
         get(
@@ -1192,17 +1306,25 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
              ]
     end
 
-    test "hostname glob filter", %{conn: conn, site: site} do
+    test "hostname contains filter", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview, pathname: "/index", hostname: "example.com"),
         build(:pageview, pathname: "/index", hostname: "example.com", user_id: @user_id),
-        build(:pageview, pathname: "/blog/post1", hostname: "blog.example.com", user_id: @user_id),
-        build(:pageview, pathname: "/blog/post2", hostname: "blog.example.com", user_id: @user_id),
+        build(:pageview,
+          pathname: "/blog/post1",
+          hostname: "blog.example.com",
+          user_id: @user_id
+        ),
+        build(:pageview,
+          pathname: "/blog/post2",
+          hostname: "blog.example.com",
+          user_id: @user_id
+        ),
         build(:pageview, pathname: "/blog/post2", hostname: "blog.example.com"),
         build(:pageview, pathname: "/blog/post2", hostname: "about.example.com")
       ])
 
-      filters = Jason.encode!(%{hostname: "*example.com"})
+      filters = Jason.encode!([[:contains, "event:hostname", ["example.com"]]])
 
       conn =
         get(
@@ -1222,12 +1344,20 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
              ]
     end
 
-    test "hostname glob subdomain filter", %{conn: conn, site: site} do
+    test "hostname contains subdomain filter", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview, pathname: "/index", hostname: "example.com"),
         build(:pageview, pathname: "/index", hostname: "example.com", user_id: @user_id),
-        build(:pageview, pathname: "/blog/post1", hostname: "blog.example.com", user_id: @user_id),
-        build(:pageview, pathname: "/blog/post2", hostname: "blog.example.com", user_id: @user_id),
+        build(:pageview,
+          pathname: "/blog/post1",
+          hostname: "blog.example.com",
+          user_id: @user_id
+        ),
+        build(:pageview,
+          pathname: "/blog/post2",
+          hostname: "blog.example.com",
+          user_id: @user_id
+        ),
         build(:pageview, pathname: "/blog/post3", hostname: "blog.example.com"),
         build(:pageview,
           pathname: "/blog/post2",
@@ -1236,7 +1366,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         )
       ])
 
-      filters = Jason.encode!(%{hostname: "*.example.com"})
+      filters = Jason.encode!([[:contains, "event:hostname", [".example.com"]]])
 
       conn =
         get(
@@ -1257,17 +1387,21 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
   end
 
   describe "GET /api/stats/top-stats - filtered for goal" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
-    test "returns total unique visitors", %{conn: conn, site: site} do
+    test "returns total and unique conversions", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Signup")
+
       populate_stats(site, [
         build(:pageview, user_id: @user_id),
         build(:pageview, user_id: @user_id),
         build(:pageview),
-        build(:event, name: "Signup")
+        build(:event, user_id: 1, name: "Signup"),
+        build(:event, user_id: 1, name: "Signup"),
+        build(:event, user_id: 2, name: "Signup")
       ])
 
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -1277,7 +1411,11 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Unique visitors", "value" => 3, "graph_metric" => "total_visitors"} in res[
+      assert %{"name" => "Unique conversions", "value" => 2, "graph_metric" => "visitors"} in res[
+               "top_stats"
+             ]
+
+      assert %{"name" => "Total conversions", "value" => 3, "graph_metric" => "events"} in res[
                "top_stats"
              ]
     end
@@ -1291,7 +1429,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       ])
 
       insert(:goal, site: site, event_name: "Signup")
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -1315,7 +1453,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       ])
 
       insert(:goal, site: site, event_name: "Signup")
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -1325,7 +1463,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Conversion rate", "value" => 33.3, "graph_metric" => "conversion_rate"} in res[
+      assert %{"name" => "Conversion rate", "value" => 33.33, "graph_metric" => "conversion_rate"} in res[
                "top_stats"
              ]
     end
@@ -1342,7 +1480,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       ])
 
       insert(:goal, site: site, event_name: "Signup")
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -1352,7 +1490,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{"name" => "Conversion rate", "value" => 33.3, "graph_metric" => "conversion_rate"} in res[
+      assert %{"name" => "Conversion rate", "value" => 33.33, "graph_metric" => "conversion_rate"} in res[
                "top_stats"
              ]
     end
@@ -1396,19 +1534,29 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "PaymentUSD"})
+      filters = Jason.encode!([[:is, "event:goal", ["PaymentUSD"]]])
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
       assert %{"top_stats" => top_stats} = json_response(conn, 200)
 
       assert %{
                "name" => "Average revenue",
-               "value" => %{"long" => "$1,659.50", "short" => "$1.7K", "value" => 1659.5},
+               "value" => %{
+                 "long" => "$1,659.50",
+                 "short" => "$1.7K",
+                 "value" => 1659.5,
+                 "currency" => "USD"
+               },
                "graph_metric" => "average_revenue"
              } in top_stats
 
       assert %{
                "name" => "Total revenue",
-               "value" => %{"long" => "$3,319.00", "short" => "$3.3K", "value" => 3319.0},
+               "value" => %{
+                 "long" => "$3,319.00",
+                 "short" => "$3.3K",
+                 "value" => 3319.0,
+                 "currency" => "USD"
+               },
                "graph_metric" => "total_revenue"
              } in top_stats
     end
@@ -1455,19 +1603,29 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "Payment|Payment2"})
+      filters = Jason.encode!([[:is, "event:goal", ["Payment", "Payment2"]]])
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
       assert %{"top_stats" => top_stats} = json_response(conn, 200)
 
       assert %{
                "name" => "Average revenue",
-               "value" => %{"long" => "$1,659.50", "short" => "$1.7K", "value" => 1659.5},
+               "value" => %{
+                 "long" => "$1,659.50",
+                 "short" => "$1.7K",
+                 "value" => 1659.5,
+                 "currency" => "USD"
+               },
                "graph_metric" => "average_revenue"
              } in top_stats
 
       assert %{
                "name" => "Total revenue",
-               "value" => %{"long" => "$6,638.00", "short" => "$6.6K", "value" => 6638.0},
+               "value" => %{
+                 "long" => "$6,638.00",
+                 "short" => "$6.6K",
+                 "value" => 6638.0,
+                 "currency" => "USD"
+               },
                "graph_metric" => "total_revenue"
              } in top_stats
     end
@@ -1501,7 +1659,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "Payment|AddToCart"})
+      filters = Jason.encode!([[:is, "event:goal", ["Payment", "AddToCart"]]])
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
       assert %{"top_stats" => top_stats} = json_response(conn, 200)
 
@@ -1531,19 +1689,29 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         build(:event, name: "Signup")
       ])
 
-      filters = Jason.encode!(%{goal: "Payment|Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Payment", "Signup"]]])
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
       assert %{"top_stats" => top_stats} = json_response(conn, 200)
 
       assert %{
                "name" => "Average revenue",
-               "value" => %{"long" => "$1,000.00", "short" => "$1.0K", "value" => 1000.0},
+               "value" => %{
+                 "long" => "$1,000.00",
+                 "short" => "$1.0K",
+                 "value" => 1000.0,
+                 "currency" => "USD"
+               },
                "graph_metric" => "average_revenue"
              } in top_stats
 
       assert %{
                "name" => "Total revenue",
-               "value" => %{"long" => "$2,000.00", "short" => "$2.0K", "value" => 2000.0},
+               "value" => %{
+                 "long" => "$2,000.00",
+                 "short" => "$2.0K",
+                 "value" => 2000.0,
+                 "currency" => "USD"
+               },
                "graph_metric" => "total_revenue"
              } in top_stats
     end
@@ -1553,19 +1721,29 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
          %{conn: conn, site: site} do
       insert(:goal, site: site, event_name: "Payment", currency: "USD")
 
-      filters = Jason.encode!(%{goal: "Payment|Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Payment", "Signup"]]])
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
       assert %{"top_stats" => top_stats} = json_response(conn, 200)
 
       assert %{
                "name" => "Average revenue",
-               "value" => %{"long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               "value" => %{
+                 "long" => "$0.00",
+                 "short" => "$0.0",
+                 "value" => 0.0,
+                 "currency" => "USD"
+               },
                "graph_metric" => "average_revenue"
              } in top_stats
 
       assert %{
                "name" => "Total revenue",
-               "value" => %{"long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               "value" => %{
+                 "long" => "$0.00",
+                 "short" => "$0.0",
+                 "value" => 0.0,
+                 "currency" => "USD"
+               },
                "graph_metric" => "total_revenue"
              } in top_stats
     end
@@ -1588,7 +1766,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "PaymentWithoutCurrency"})
+      filters = Jason.encode!([[:is, "event:goal", ["PaymentWithoutCurrency"]]])
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
       assert %{"top_stats" => top_stats} = json_response(conn, 200)
 
@@ -1599,7 +1777,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
     test "does not return average and total when site owner is on a growth plan",
          %{conn: conn, site: site, user: user} do
-      insert(:growth_subscription, user: user)
+      subscribe_to_growth_plan(user)
       insert(:goal, site: site, event_name: "Payment", currency: "USD")
 
       populate_stats(site, [
@@ -1610,7 +1788,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "Payment"})
+      filters = Jason.encode!([[:is, "event:goal", ["Payment"]]])
       conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
       assert %{"top_stats" => top_stats} = json_response(conn, 200)
 
@@ -1618,10 +1796,127 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       refute "Average revenue" in metrics
       refute "Total revenue" in metrics
     end
+
+    test "page scroll goal filter", %{conn: conn, site: site} do
+      insert(:goal, site: site, page_path: "/blog", scroll_threshold: 50)
+
+      populate_stats(site, [
+        build(:pageview, user_id: 123, pathname: "/blog", timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 123,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 60
+        ),
+        build(:pageview, user_id: 456, pathname: "/blog", timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 456,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 40
+        )
+      ])
+
+      filters = Jason.encode!([[:is, "event:goal", ["Visit /blog"]]])
+      conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
+      assert %{"top_stats" => top_stats} = json_response(conn, 200)
+
+      assert [unique_conversions, total_conversions, conversion_rate] = top_stats
+
+      assert %{"name" => "Unique conversions", "value" => 1} = unique_conversions
+      assert %{"name" => "Total conversions", "value" => nil} = total_conversions
+      assert %{"name" => "Conversion rate", "value" => 50.0} = conversion_rate
+    end
+
+    test "goal is page scroll OR custom event", %{conn: conn, site: site} do
+      insert(:goal, site: site, page_path: "/blog", scroll_threshold: 50)
+      insert(:goal, site: site, event_name: "Signup")
+
+      populate_stats(site, [
+        build(:pageview, user_id: 123, pathname: "/blog", timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event,
+          user_id: 123,
+          pathname: "/blog",
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:05]
+        ),
+        build(:engagement,
+          user_id: 123,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 60
+        ),
+        build(:pageview, user_id: 456, pathname: "/blog", timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 456,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 40
+        ),
+        build(:pageview, user_id: 789, pathname: "/blog", timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 789,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 100
+        ),
+        build(:event, name: "Signup", timestamp: ~N[2021-01-01 00:01:00]),
+        build(:pageview, timestamp: ~N[2021-01-01 00:01:00])
+      ])
+
+      filters = Jason.encode!([[:is, "event:goal", ["Visit /blog", "Signup"]]])
+      conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
+      assert %{"top_stats" => top_stats} = json_response(conn, 200)
+
+      assert [unique_conversions, total_conversions, conversion_rate] = top_stats
+
+      assert %{"name" => "Unique conversions", "value" => 3} = unique_conversions
+      assert %{"name" => "Total conversions", "value" => nil} = total_conversions
+      assert %{"name" => "Conversion rate", "value" => 60.0} = conversion_rate
+    end
+
+    test "goal is page scroll OR pageview goal", %{conn: conn, site: site} do
+      insert(:goal,
+        site: site,
+        page_path: "/blog**",
+        scroll_threshold: 50,
+        display_name: "Scroll 50 /blog**"
+      )
+
+      insert(:goal, site: site, page_path: "/blog")
+
+      populate_stats(site, [
+        build(:pageview, user_id: 123, pathname: "/blog", timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 123,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 60
+        ),
+        build(:pageview, user_id: 456, pathname: "/blog", timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 456,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 40
+        ),
+        build(:pageview, timestamp: ~N[2021-01-01 00:01:00])
+      ])
+
+      filters = Jason.encode!([[:is, "event:goal", ["Visit /blog", "Scroll 50 /blog**"]]])
+      conn = get(conn, "/api/stats/#{site.domain}/top-stats?period=all&filters=#{filters}")
+      assert %{"top_stats" => top_stats} = json_response(conn, 200)
+
+      assert [unique_conversions, total_conversions, conversion_rate] = top_stats
+
+      assert %{"name" => "Unique conversions", "value" => 2} = unique_conversions
+      assert %{"name" => "Total conversions", "value" => nil} = total_conversions
+      assert %{"name" => "Conversion rate", "value" => 66.67} = conversion_rate
+    end
   end
 
   describe "GET /api/stats/top-stats - with comparisons" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "does not return comparisons by default", %{site: site, conn: conn} do
       populate_stats(site, [
@@ -1765,7 +2060,7 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
       ])
 
       insert(:goal, site: site, event_name: "Signup")
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -1775,13 +2070,9 @@ defmodule PlausibleWeb.Api.StatsController.TopStatsTest do
 
       res = json_response(conn, 200)
 
-      assert %{
-               "change" => -33.4,
-               "comparison_value" => 66.7,
-               "name" => "Conversion rate",
-               "value" => 33.3,
-               "graph_metric" => "conversion_rate"
-             } in res["top_stats"]
+      cr = Enum.find(res["top_stats"], &(&1["name"] == "Conversion rate"))
+
+      assert %{"change" => -33.3, "comparison_value" => 66.67, "value" => 33.33} = cr
     end
   end
 end

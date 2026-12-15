@@ -1,4 +1,3 @@
-/* @format */
 import React, { forwardRef, useCallback } from 'react'
 import {
   Link,
@@ -9,7 +8,9 @@ import {
   NavigateOptions,
   LinkProps
 } from 'react-router-dom'
-import { parseSearch, stringifySearch } from '../util/url'
+import { parseSearch, stringifySearch } from '../util/url-search-params'
+import { useSegmentsContext } from '../filtering/segments-context'
+import { getSearchToSetSegmentFilter } from '../filtering/segments'
 
 export type AppNavigationTarget = {
   /**
@@ -25,7 +26,7 @@ export type AppNavigationTarget = {
    * - `(s) => s` preserves current search value,
    * - `(s) => ({ ...s, calendar: !s.calendar })` toggles the value for calendar search parameter,
    * - `() => ({ page: 5 })` sets the search to `?page=5`,
-   * - `undefined` empties the search
+   * - `undefined` empties the search, except for the enforced segment
    */
   search?: (search: Record<string, unknown>) => Record<string, unknown>
 }
@@ -45,11 +46,24 @@ const getNavigateToOptions = (
 
 export const useGetNavigateOptions = () => {
   const location = useLocation()
+  const { limitedToSegment } = useSegmentsContext()
+
   const getToOptions = useCallback(
     ({ path, params, search }: AppNavigationTarget) => {
-      return getNavigateToOptions(location.search, { path, params, search })
+      const wrappedSearch: typeof search = (searchRecord) => {
+        const updatedSearchRecord =
+          typeof search === 'function' ? search(searchRecord) : searchRecord
+        return limitedToSegment
+          ? getSearchToSetSegmentFilter(limitedToSegment)(updatedSearchRecord)
+          : updatedSearchRecord
+      }
+      return getNavigateToOptions(location.search, {
+        path,
+        params,
+        search: wrappedSearch
+      })
     },
-    [location.search]
+    [location.search, limitedToSegment]
   )
   return getToOptions
 }
@@ -64,6 +78,15 @@ export const useAppNavigate = () => {
       search,
       ...options
     }: AppNavigationTarget & NavigateOptions) => {
+      // Event dispatched for handling by LiveView dashboard via hook.
+      // Necessary to emulate navigation events in LiveView with pushState
+      // manipulation disabled.
+      window.dispatchEvent(
+        new CustomEvent('dashboard:live-navigate-back', {
+          detail: { search: window.location.search }
+        })
+      )
+
       return _navigate(getToOptions({ path, params, search }), options)
     },
     [getToOptions, _navigate]
@@ -71,9 +94,11 @@ export const useAppNavigate = () => {
   return navigate
 }
 
+export type AppNavigationLinkProps = AppNavigationTarget & Omit<LinkProps, 'to'>
+
 export const AppNavigationLink = forwardRef<
   HTMLAnchorElement | null,
-  AppNavigationTarget & Omit<LinkProps, 'to'>
+  AppNavigationLinkProps
 >(({ path, params, search, ...options }, ref) => {
   const getToOptions = useGetNavigateOptions()
 

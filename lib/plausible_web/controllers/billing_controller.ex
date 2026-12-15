@@ -4,22 +4,28 @@ defmodule PlausibleWeb.BillingController do
   require Logger
   require Plausible.Billing.Subscription.Status
   alias Plausible.Billing
-  alias Plausible.Billing.{Plans, Subscription}
+  alias Plausible.Billing.Subscription
 
   plug PlausibleWeb.RequireAccountPlug
 
+  plug Plausible.Plugs.AuthorizeTeamAccess, [:owner, :billing]
+
   def ping_subscription(%Plug.Conn{} = conn, _params) do
-    subscribed? = Billing.has_active_subscription?(conn.assigns.current_user.id)
+    subscribed? = Plausible.Teams.Billing.has_active_subscription?(conn.assigns.current_team)
+
     json(conn, %{is_subscribed: subscribed?})
   end
 
   def choose_plan(conn, _params) do
-    current_user = conn.assigns.current_user
+    team = conn.assigns.current_team
 
-    if Plausible.Auth.enterprise_configured?(current_user) do
+    if Plausible.Teams.Billing.enterprise_configured?(team) do
       redirect(conn, to: Routes.billing_path(conn, :upgrade_to_enterprise_plan))
     else
       render(conn, "choose_plan.html",
+        live_module: PlausibleWeb.Live.ChoosePlan,
+        hide_header?: true,
+        disable_global_notices?: true,
         skip_plausible_tracking: true,
         connect_live_socket: true
       )
@@ -27,20 +33,24 @@ defmodule PlausibleWeb.BillingController do
   end
 
   def upgrade_to_enterprise_plan(conn, _params) do
-    current_user = conn.assigns.current_user
+    team = conn.assigns.current_team
+    subscription = Plausible.Teams.Billing.get_subscription(team)
 
     {latest_enterprise_plan, price} =
-      Plans.latest_enterprise_plan_with_price(current_user, PlausibleWeb.RemoteIP.get(conn))
+      Plausible.Teams.Billing.latest_enterprise_plan_with_price(
+        team,
+        PlausibleWeb.RemoteIP.get(conn)
+      )
 
     subscription_resumable? =
-      Plausible.Billing.Subscriptions.resumable?(current_user.subscription)
+      Plausible.Billing.Subscriptions.resumable?(subscription)
 
     subscribed_to_latest? =
       subscription_resumable? &&
-        current_user.subscription.paddle_plan_id == latest_enterprise_plan.paddle_plan_id
+        subscription.paddle_plan_id == latest_enterprise_plan.paddle_plan_id
 
     cond do
-      Subscription.Status.in?(current_user.subscription, [
+      Subscription.Status.in?(subscription, [
         Subscription.Status.past_due(),
         Subscription.Status.paused()
       ]) ->
@@ -61,13 +71,15 @@ defmodule PlausibleWeb.BillingController do
   end
 
   def upgrade_success(conn, _params) do
-    render(conn, "upgrade_success.html")
+    render(conn, "upgrade_success.html", disable_global_notices?: true)
   end
 
   def change_plan_preview(conn, %{"plan_id" => new_plan_id}) do
+    team = conn.assigns.current_team
     current_user = conn.assigns.current_user
+    subscription = Plausible.Teams.Billing.active_subscription_for(team)
 
-    case preview_subscription(current_user, new_plan_id) do
+    case preview_subscription(subscription, new_plan_id) do
       {:ok, {subscription, preview_info}} ->
         render(conn, "change_plan_preview.html",
           back_link: Routes.billing_path(conn, :choose_plan),
@@ -84,6 +96,7 @@ defmodule PlausibleWeb.BillingController do
           extra: %{
             message: msg,
             new_plan_id: new_plan_id,
+            team_id: team.id,
             user_id: current_user.id
           }
         )
@@ -95,9 +108,9 @@ defmodule PlausibleWeb.BillingController do
   end
 
   def change_plan(conn, %{"new_plan_id" => new_plan_id}) do
-    current_user = conn.assigns.current_user
+    team = conn.assigns.current_team
 
-    case Billing.change_plan(current_user, new_plan_id) do
+    case Plausible.Teams.Billing.change_plan(team, new_plan_id) do
       {:ok, _subscription} ->
         conn
         |> put_flash(:success, "Plan changed successfully")
@@ -125,7 +138,8 @@ defmodule PlausibleWeb.BillingController do
             errors: inspect(e),
             message: msg,
             new_plan_id: new_plan_id,
-            user_id: current_user.id
+            team_id: team.id,
+            user_id: conn.assigns.current_user.id
           }
         )
 
@@ -135,15 +149,11 @@ defmodule PlausibleWeb.BillingController do
     end
   end
 
-  defp preview_subscription(%{id: user_id}, new_plan_id) do
-    subscription = Billing.active_subscription_for(user_id)
+  defp preview_subscription(nil, _new_plan_id), do: {:error, :no_subscription}
 
-    if subscription do
-      with {:ok, preview_info} <- Billing.change_plan_preview(subscription, new_plan_id) do
-        {:ok, {subscription, preview_info}}
-      end
-    else
-      {:error, :no_subscription}
+  defp preview_subscription(subscription, new_plan_id) do
+    with {:ok, preview_info} <- Billing.change_plan_preview(subscription, new_plan_id) do
+      {:ok, {subscription, preview_info}}
     end
   end
 end

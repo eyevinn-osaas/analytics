@@ -8,7 +8,7 @@ defmodule PlausibleWeb.Live.CSVExport do
 
   # :not_mounted_at_router ensures we have already done auth checks in the controller
   # if this liveview becomes available from the router, please make sure
-  # to check that current_user_role is allowed to manage site exports
+  # to check that site_role is allowed to manage site exports
   @impl true
   def mount(:not_mounted_at_router, session, socket) do
     %{
@@ -173,7 +173,7 @@ defmodule PlausibleWeb.Live.CSVExport do
       <:tbody :let={export}>
         <.td>
           <.styled_link href={@href}>
-            <%= export.name %>
+            {export.name}
           </.styled_link>
         </.td>
         <.td actions>
@@ -188,14 +188,14 @@ defmodule PlausibleWeb.Live.CSVExport do
     <p :if={@export.expires_at} class="text-sm">
       Note: this file will expire
       <.hint message={@export.expires_at}>
-        <%= Timex.Format.DateTime.Formatters.Relative.format!(@export.expires_at, "{relative}") %>.
+        {Plausible.Times.humanize(@export.expires_at)}.
       </.hint>
     </p>
 
     <p :if={@storage == "local"} class="text-sm">
       Located at
-      <.hint message={@export.path}><%= format_path(@export.path) %></.hint>
-      (<%= format_bytes(@export.size) %>)
+      <.hint message={@export.path}>{format_path(@export.path)}</.hint>
+      ({format_bytes(@export.size)})
     </p>
     """
   end
@@ -203,14 +203,15 @@ defmodule PlausibleWeb.Live.CSVExport do
   defp hint(assigns) do
     ~H"""
     <span title={@message} class="underline cursor-help underline-offset-2 decoration-dashed">
-      <%= render_slot(@inner_block) %>
+      {render_slot(@inner_block)}
     </span>
     """
   end
 
   @impl true
   def handle_event("export", _params, socket) do
-    %{storage: storage, site_id: site_id, email_to: email_to} = socket.assigns
+    %{storage: storage, site_id: site_id, email_to: email_to} =
+      socket.assigns
 
     schedule_result =
       case storage do
@@ -227,8 +228,7 @@ defmodule PlausibleWeb.Live.CSVExport do
           socket
           |> put_flash(:error, "There is no data to export")
           |> redirect(
-            external:
-              Routes.site_path(socket, :settings_imports_exports, socket.assigns.site.domain)
+            to: Routes.site_path(socket, :settings_imports_exports, socket.assigns.site.domain)
           )
       end
 

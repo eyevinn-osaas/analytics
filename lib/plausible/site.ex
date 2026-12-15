@@ -5,7 +5,7 @@ defmodule Plausible.Site do
   use Ecto.Schema
   use Plausible
   import Ecto.Changeset
-  alias Plausible.Auth.User
+  import Ecto.Query, only: [from: 2]
   alias Plausible.Site.GoogleAuth
 
   @type t() :: %__MODULE__{}
@@ -15,13 +15,15 @@ defmodule Plausible.Site do
     field :domain, :string
     field :timezone, :string, default: "Etc/UTC"
     field :public, :boolean
-    field :locked, :boolean
     field :stats_start_date, :date
     field :native_stats_start_at, :naive_datetime
     field :allowed_event_props, {:array, :string}
     field :conversions_enabled, :boolean, default: true
     field :props_enabled, :boolean, default: true
     field :funnels_enabled, :boolean, default: true
+    field :legacy_time_on_page_cutoff, :date, default: ~D[1970-01-01]
+
+    field :consolidated, :boolean, default: false
 
     field :ingest_rate_limit_scale_seconds, :integer, default: 60
     # default is set via changeset/2
@@ -38,20 +40,15 @@ defmodule Plausible.Site do
     has_many :guest_memberships, Plausible.Teams.GuestMembership
     has_many :guest_invitations, Plausible.Teams.GuestInvitation
 
-    embeds_one :installation_meta, Plausible.Site.InstallationMeta,
-      on_replace: :update,
-      defaults_to_struct: true
+    has_one :tracker_script_configuration, Plausible.Site.TrackerScriptConfiguration
 
-    many_to_many :members, User, join_through: Plausible.Site.Membership
-    has_many :memberships, Plausible.Site.Membership
-    has_many :invitations, Plausible.Auth.Invitation
     has_many :goals, Plausible.Goal, preload_order: [desc: :id]
     has_many :revenue_goals, Plausible.Goal, where: [currency: {:not, nil}]
     has_one :google_auth, GoogleAuth
     has_one :weekly_report, Plausible.Site.WeeklyReport
     has_one :monthly_report, Plausible.Site.MonthlyReport
-    has_one :ownership, Plausible.Site.Membership, where: [role: :owner]
-    has_one :owner, through: [:ownership, :user]
+    has_many :ownerships, through: [:team, :ownerships], preload_order: [asc: :id]
+    has_many :owners, through: [:team, :owners]
 
     # If `from_cache?` is set, the struct might be incomplete - see `Plausible.Site.Cache`.
     # Use `Plausible.Repo.reload!(cached_site)` to pre-fill missing fields if
@@ -62,17 +59,17 @@ defmodule Plausible.Site do
     # user's membership state. Currently it can be either "invitation",
     # "pinned_site" or "site", where invitations are first.
     field :entry_type, :string, virtual: true
+    field :memberships, {:array, :map}, virtual: true
+    field :invitations, {:array, :map}, virtual: true
     field :pinned_at, :naive_datetime, virtual: true
 
-    # Used for caching imports data for the duration of the whole request
-    # to avoid multiple identical fetches. Populated by plugs putting
-    # `site` in `assigns`.
-    field :import_data_loaded, :boolean, default: false, virtual: true
-    field :earliest_import_start_date, :date, virtual: true
-    field :latest_import_end_date, :date, virtual: true
-    field :complete_import_ids, {:array, :integer}, default: [], virtual: true
+    has_many :completed_imports, Plausible.Imported.SiteImport, where: [status: :completed]
 
     timestamps()
+  end
+
+  def regular(q \\ __MODULE__) do
+    from s in q, where: not s.consolidated
   end
 
   def new_for_team(team, params) do
@@ -93,9 +90,15 @@ defmodule Plausible.Site do
     """
   end
 
+  on_ee do
+    @changeset_cast_fields [:domain, :consolidated, :timezone, :legacy_time_on_page_cutoff]
+  else
+    @changeset_cast_fields [:domain, :timezone, :legacy_time_on_page_cutoff]
+  end
+
   def changeset(site, attrs \\ %{}) do
     site
-    |> cast(attrs, [:domain, :timezone])
+    |> cast(attrs, @changeset_cast_fields)
     |> clean_domain()
     |> validate_required([:domain, :timezone])
     |> validate_timezone()
@@ -232,7 +235,7 @@ defmodule Plausible.Site do
   defp validate_timezone(changeset) do
     tz = get_field(changeset, :timezone)
 
-    if Timex.is_valid_timezone?(tz) do
+    if Plausible.Timezones.valid?(tz) do
       changeset
     else
       add_error(changeset, :timezone, "is invalid")

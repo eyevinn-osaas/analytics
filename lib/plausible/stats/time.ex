@@ -5,11 +5,14 @@ defmodule Plausible.Stats.Time do
 
   alias Plausible.Stats.{Query, DateTimeRange}
 
-  def utc_boundaries(%Query{utc_time_range: time_range}, site) do
+  def utc_boundaries(%Query{
+        utc_time_range: time_range,
+        site_native_stats_start_at: native_stats_start_at
+      }) do
     first =
       time_range.first
       |> DateTime.to_naive()
-      |> beginning_of_time(site.native_stats_start_at)
+      |> beginning_of_time(native_stats_start_at)
 
     last = DateTime.to_naive(time_range.last)
 
@@ -50,13 +53,13 @@ defmodule Plausible.Stats.Time do
     date_range = Query.date_range(query)
 
     n_buckets =
-      Timex.diff(
+      Plausible.Times.diff(
         date_range.last,
         Date.beginning_of_month(date_range.first),
-        :months
+        :month
       )
 
-    Enum.map(n_buckets..0, fn shift ->
+    Enum.map(n_buckets..0//-1, fn shift ->
       date_range.last
       |> Date.beginning_of_month()
       |> Date.shift(month: -shift)
@@ -68,10 +71,10 @@ defmodule Plausible.Stats.Time do
     date_range = Query.date_range(query)
 
     n_buckets =
-      Timex.diff(
+      Plausible.Times.diff(
         date_range.last,
         Date.beginning_of_week(date_range.first),
-        :weeks
+        :week
       )
 
     Enum.map(0..n_buckets, fn shift ->

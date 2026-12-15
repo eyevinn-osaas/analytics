@@ -17,15 +17,18 @@ defmodule PlausibleWeb.ConnCase do
 
   using do
     quote do
-      # Import conveniences for testing with connections
       use Plausible.TestUtils
       use Plausible
+      use Plausible.Teams.Test
+
+      import Plausible.Test.Support.HTML
       import Plug.Conn
       import Phoenix.ConnTest
+
       alias PlausibleWeb.Router.Helpers, as: Routes
       import Plausible.Factory
+      import Plausible.AssertMatches
 
-      # The default endpoint for testing
       @endpoint PlausibleWeb.Endpoint
     end
   end
@@ -36,6 +39,8 @@ defmodule PlausibleWeb.ConnCase do
     unless tags[:async] do
       Ecto.Adapters.SQL.Sandbox.mode(Plausible.Repo, {:shared, self()})
     end
+
+    Plausible.Test.Support.Sandbox.allow_salts_process()
 
     # randomize client ip to avoid accidentally hitting
     # rate limiting during tests

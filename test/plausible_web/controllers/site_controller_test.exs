@@ -3,13 +3,12 @@ defmodule PlausibleWeb.SiteControllerTest do
   use Plausible.Repo
   use Bamboo.Test
   use Oban.Testing, repo: Plausible.Repo
-  use Plausible.Teams.Test
 
   import ExUnit.CaptureLog
   import Mox
-  import Plausible.Test.Support.HTML
 
   alias Plausible.Imported.SiteImport
+  alias Plausible.Teams
 
   require Plausible.Imported.SiteImport
 
@@ -31,7 +30,7 @@ defmodule PlausibleWeb.SiteControllerTest do
 
       assert html_response(conn, 200) =~ "Add site info"
 
-      insert(:site, members: [user], domain: "test-site.com")
+      new_site(owner: user, domain: "test-site.com")
 
       conn = get(conn1, "/sites/new")
 
@@ -42,12 +41,11 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn: conn,
       user: user
     } do
-      ep = insert(:enterprise_plan, user: user)
-      insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
+      subscribe_to_enterprise_plan(user)
 
-      insert(:site, members: [user])
-      insert(:site, members: [user])
-      insert(:site, members: [user])
+      new_site(owner: user)
+      new_site(owner: user)
+      new_site(owner: user)
 
       conn = get(conn, "/sites/new")
       refute html_response(conn, 200) =~ "is limited to"
@@ -57,9 +55,77 @@ defmodule PlausibleWeb.SiteControllerTest do
   describe "GET /sites" do
     setup [:create_user, :log_in]
 
-    test "shows empty screen if no sites", %{conn: conn} do
+    test "shows personal sites empty state when there are no sites at all", %{conn: conn} do
       conn = get(conn, "/sites")
-      assert html_response(conn, 200) =~ "You don't have any sites yet"
+      resp = html_response(conn, 200)
+
+      assert resp =~ "Add your first personal site"
+      assert resp =~ "Collect simple, privacy-friendly stats to better understand your audience."
+      refute resp =~ "Go to team sites"
+    end
+
+    test "shows team sites empty state when team is setup and there are no sites at all", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, team} = Teams.get_or_create(user)
+      team = Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+
+      conn = get(conn, "/sites")
+      resp = html_response(conn, 200)
+
+      assert resp =~ "Add your first team site"
+      assert resp =~ "Collect simple, privacy-friendly stats to better understand your audience."
+      refute resp =~ "Go to team sites"
+    end
+
+    test "shows team sites empty state when team is setup but has no team sites, and user has personal sites",
+         %{conn: conn, user: user} do
+      _personal_site = new_site(owner: user)
+
+      other_user = new_user()
+      {:ok, other_team} = Teams.get_or_create(other_user)
+      other_team = Teams.complete_setup(other_team)
+      add_member(other_team, user: user, role: :admin)
+      conn = set_current_team(conn, other_team)
+
+      conn = get(conn, "/sites")
+      resp = html_response(conn, 200)
+
+      assert resp =~ "Add your first team site"
+      assert resp =~ "Collect simple, privacy-friendly stats to better understand your audience."
+      refute resp =~ "Go to team sites"
+    end
+
+    test "shows personal sites empty state when there are team sites but no personal sites", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, team} = Teams.get_or_create(user)
+      team = Teams.complete_setup(team)
+      _team_site = new_site(team: team)
+
+      conn = get(conn, "/sites")
+      resp = html_response(conn, 200)
+
+      assert resp =~ "Add your first personal site"
+      assert resp =~ "Collect simple, privacy-friendly stats to better understand your audience."
+      assert resp =~ "Go to team sites"
+    end
+
+    test "shows empty search state when filter returns no results but there are sites", %{
+      conn: conn,
+      user: user
+    } do
+      _site = new_site(domain: "example.com", owner: user)
+
+      conn = get(conn, "/sites", filter_text: "nonexistent")
+      resp = html_response(conn, 200)
+
+      assert resp =~ "No sites found. Try a different search term."
+      refute resp =~ "Add your first"
+      refute resp =~ "Go to team sites"
     end
 
     test "lists all of your sites with last 24h visitors (defaulting to 0 on first mount)", %{
@@ -141,6 +207,7 @@ defmodule PlausibleWeb.SiteControllerTest do
              )
     end
 
+    @tag :ee_only
     test "shows upgrade nag message to expired trial user without subscription", %{
       conn: initial_conn,
       user: user
@@ -156,9 +223,9 @@ defmodule PlausibleWeb.SiteControllerTest do
       refute resp =~ nag_message
 
       user
-      |> Plausible.Auth.User.end_trial()
+      |> team_of()
+      |> Plausible.Teams.Team.end_trial()
       |> Repo.update!()
-      |> Plausible.Teams.sync_team()
 
       conn = get(initial_conn, "/sites")
       resp = html_response(conn, 200)
@@ -194,7 +261,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       resp = html_response(conn, 200)
 
       refute resp =~ "second.example.com"
-      assert html_response(conn, 200) =~ "No sites found. Please search for something else."
+      assert html_response(conn, 200) =~ "No sites found. Try a different search term."
       refute html_response(conn, 200) =~ "You don't have any sites yet."
     end
 
@@ -253,11 +320,27 @@ defmodule PlausibleWeb.SiteControllerTest do
           }
         })
 
-      assert html_response(conn, 200) =~ "can&#39;t be blank"
+      assert html_response(conn, 200) =~ htmlize_quotes("can't be blank")
+    end
+
+    test "fails to create site when not allowed to in selected team", %{conn: conn, user: user} do
+      site = new_site()
+      add_member(site.team, user: user, role: :viewer)
+      conn = set_current_team(conn, site.team)
+
+      conn =
+        post(conn, "/sites", %{
+          "site" => %{
+            "domain" => "example.com",
+            "timezone" => "Europe/London"
+          }
+        })
+
+      assert html_response(conn, 200) =~ "You are not permitted to add sites in the current team"
     end
 
     test "starts trial if user does not have trial yet", %{conn: conn, user: user} do
-      Plausible.Auth.User.remove_trial_expiry(user) |> Repo.update!()
+      refute team_of(user)
 
       post(conn, "/sites", %{
         "site" => %{
@@ -266,7 +349,7 @@ defmodule PlausibleWeb.SiteControllerTest do
         }
       })
 
-      assert Repo.reload!(user).trial_expiry_date
+      assert Repo.reload!(team_of(user)).trial_expiry_date
     end
 
     test "sends welcome email if this is the user's first site", %{conn: conn} do
@@ -284,7 +367,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn: conn,
       user: user
     } do
-      insert(:site, members: [user])
+      new_site(owner: user)
 
       post(conn, "/sites", %{
         "site" => %{
@@ -301,7 +384,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn: conn,
       user: user
     } do
-      insert_list(10, :site, members: [user])
+      for _ <- 1..10, do: new_site(owner: user)
 
       conn =
         post(conn, "/sites", %{
@@ -312,7 +395,10 @@ defmodule PlausibleWeb.SiteControllerTest do
         })
 
       assert html = html_response(conn, 200)
-      assert html =~ "Your account is limited to 10 sites"
+
+      assert text_of_element(html, ~s/[data-test="limit-exceeded-notice"]/) =~
+               "This account is limited to 10 sites"
+
       refute Repo.get_by(Plausible.Site, domain: "over-limit.example.com")
     end
 
@@ -320,10 +406,11 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn: conn,
       user: user
     } do
-      insert(:subscription, paddle_plan_id: @v4_business_plan_id, user: user)
-      insert_list(51, :site, members: [user])
+      subscribe_to_plan(user, @v4_business_plan_id)
 
-      Ecto.Changeset.change(user, %{inserted_at: ~N[2021-05-04 00:00:00]})
+      for _ <- 1..51, do: new_site(owner: user)
+
+      Ecto.Changeset.change(team_of(user), %{inserted_at: ~N[2021-05-04 00:00:00]})
       |> Repo.update()
 
       conn =
@@ -342,9 +429,10 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn: conn,
       user: user
     } do
-      ep = insert(:enterprise_plan, user: user, site_limit: 1)
-      insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
-      insert_list(2, :site, members: [user])
+      subscribe_to_enterprise_plan(user, site_limit: 1)
+      team = team_of(user)
+      new_site(owner: user)
+      new_site(owner: user)
 
       conn =
         post(conn, "/sites", %{
@@ -355,7 +443,7 @@ defmodule PlausibleWeb.SiteControllerTest do
         })
 
       assert redirected_to(conn) == "/example.com/installation?site_created=true&flow="
-      assert Plausible.Billing.Quota.Usage.site_usage(user) == 3
+      assert Plausible.Teams.Billing.site_usage(team) == 3
     end
 
     for url <- ["https://Example.com/", "HTTPS://EXAMPLE.COM/", "/Example.com/", "//Example.com/"] do
@@ -377,11 +465,12 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn =
         post(conn, "/sites", %{
           "site" => %{
+            "domain" => "",
             "timezone" => "Europe/London"
           }
         })
 
-      assert html_response(conn, 200) =~ "can&#39;t be blank"
+      assert html_response(conn, 200) =~ htmlize_quotes("can't be blank")
     end
 
     test "only alphanumeric characters and slash allowed in domain", %{conn: conn} do
@@ -410,7 +499,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       assert html_response(conn, 200) =~
                "This domain cannot be registered. Perhaps one of your colleagues registered it?"
 
-      if Plausible.ee?() do
+      if ee?() do
         assert html_response(conn, 200) =~ "support@plausible.io"
       else
         refute html_response(conn, 200) =~ "support@plausible.io"
@@ -433,7 +522,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       assert html_response(conn, 200) =~
                "This domain cannot be registered. Perhaps one of your colleagues registered it?"
 
-      if Plausible.ee?() do
+      if ee?() do
         assert html_response(conn, 200) =~ "support@plausible.io"
       else
         refute html_response(conn, 200) =~ "support@plausible.io"
@@ -444,13 +533,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn: conn,
       user: user
     } do
-      :site
-      |> insert(
-        domain: "example.com",
-        memberships: [
-          build(:site_membership, user: user, role: :owner)
-        ]
-      )
+      new_site(domain: "example.com", owner: user)
       |> Plausible.Site.Domain.change("new.example.com")
 
       conn =
@@ -466,56 +549,332 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
   end
 
-  describe "GET /:domain/installation" do
-    setup [:create_user, :log_in, :create_site]
-
-    test "static render - spinner determining installation type", %{
-      conn: conn,
-      site: site
-    } do
-      conn = get(conn, "/#{site.domain}/installation")
-
-      assert html_response(conn, 200) =~ "Determining installation type"
-    end
-  end
-
   describe "GET /:domain/settings/general" do
     setup [:create_user, :log_in, :create_site]
 
     setup_patch_env(:google, client_id: "some", api_url: "https://www.googleapis.com")
 
     test "shows settings form", %{conn: conn, site: site} do
+      conn = get(conn, Routes.site_path(conn, :settings_general, site.domain))
+      resp = html_response(conn, 200)
+
+      assert resp =~ "Settings for #{site.domain}"
+      assert resp =~ "Site domain"
+      assert resp =~ "Change domain"
+      assert resp =~ Routes.site_path(conn, :change_domain, site.domain)
+
+      assert resp =~ "Site timezone"
+
+      assert resp =~ "Site installation"
+    end
+
+    on_ee do
+      test "renders only timezone section for a consolidated site", %{conn: conn, user: user} do
+        team = team_of(user)
+        new_site(team: team)
+        consolidated_view = new_consolidated_view(team)
+        conn = get(conn, "/#{consolidated_view.domain}/settings/general")
+        resp = html_response(conn, 200)
+
+        assert [tile_element] = find(resp, ~s|div[data-test-id="settings-tile"]|) |> Enum.into([])
+        assert text(tile_element) =~ "Site timezone"
+      end
+    end
+
+    @tag :ee_only
+    test "all site settings sidebar items are working links", %{
+      conn: conn,
+      user: user
+    } do
+      site = new_site(owner: user, domain: "example.com")
       conn = get(conn, "/#{site.domain}/settings/general")
       resp = html_response(conn, 200)
 
-      assert resp =~ "Site Timezone"
-      assert resp =~ "Site Domain"
-      assert resp =~ "Site Installation"
+      items =
+        resp
+        |> find("[data-testid=site_settings_sidebar] a")
+        |> Enum.map(fn a -> {text(a), text_of_attr(a, "href")} end)
+
+      assert items == [
+               {"General", "/#{site.domain}/settings/general"},
+               {"People", "/#{site.domain}/settings/people"},
+               {"Visibility", "/#{site.domain}/settings/visibility"},
+               {"Goals", "/#{site.domain}/settings/goals"},
+               {"Funnels", "/#{site.domain}/settings/funnels"},
+               {"Custom properties", "/#{site.domain}/settings/properties"},
+               {"Integrations", "/#{site.domain}/settings/integrations"},
+               {"Imports & exports", "/#{site.domain}/settings/imports-exports"},
+               {"Shields", nil},
+               {"IP addresses", "/#{site.domain}/settings/shields/ip_addresses"},
+               {"Countries", "/#{site.domain}/settings/shields/countries"},
+               {"Pages", "/#{site.domain}/settings/shields/pages"},
+               {"Hostnames", "/#{site.domain}/settings/shields/hostnames"},
+               {"Email reports", "/#{site.domain}/settings/email-reports"},
+               {"Danger zone", "/#{site.domain}/settings/danger-zone"}
+             ]
+    end
+
+    @tag :ce_build_only
+    test "all site settings sidebar items are working links on CE", %{
+      conn: conn,
+      user: user
+    } do
+      site = new_site(owner: user, domain: "example.com")
+      conn = get(conn, "/#{site.domain}/settings/general")
+      resp = html_response(conn, 200)
+
+      items =
+        resp
+        |> find("[data-testid=site_settings_sidebar] a")
+        |> Enum.map(fn a -> {text(a), text_of_attr(a, "href")} end)
+
+      assert items == [
+               {"General", "/#{site.domain}/settings/general"},
+               {"People", "/#{site.domain}/settings/people"},
+               {"Visibility", "/#{site.domain}/settings/visibility"},
+               {"Goals", "/#{site.domain}/settings/goals"},
+               {"Custom properties", "/#{site.domain}/settings/properties"},
+               {"Integrations", "/#{site.domain}/settings/integrations"},
+               {"Imports & exports", "/#{site.domain}/settings/imports-exports"},
+               {"Shields", nil},
+               {"IP addresses", "/#{site.domain}/settings/shields/ip_addresses"},
+               {"Countries", "/#{site.domain}/settings/shields/countries"},
+               {"Pages", "/#{site.domain}/settings/shields/pages"},
+               {"Hostnames", "/#{site.domain}/settings/shields/hostnames"},
+               {"Email reports", "/#{site.domain}/settings/email-reports"},
+               {"Danger zone", "/#{site.domain}/settings/danger-zone"}
+             ]
+    end
+
+    on_ee do
+      test "consolidated view settings sidebar items", %{
+        conn: conn,
+        user: user
+      } do
+        team = user |> team_of()
+        new_site(team: team)
+        site = new_consolidated_view(team)
+        conn = get(conn, "/#{site.domain}/settings/general")
+        resp = html_response(conn, 200)
+
+        items =
+          resp
+          |> find("[data-testid=site_settings_sidebar] a")
+          |> Enum.map(fn a -> {text(a), text_of_attr(a, "href")} end)
+
+        assert resp =~ "Settings for consolidated view"
+
+        assert items == [
+                 {"General", "/#{site.domain}/settings/general"},
+                 {"Goals", "/#{site.domain}/settings/goals"},
+                 {"Custom properties", "/#{site.domain}/settings/properties"},
+                 {"Email reports", "/#{site.domain}/settings/email-reports"}
+               ]
+      end
+    end
+
+    test "header and footer are shown", %{conn: conn, site: site, user: user} do
+      conn = get(conn, "/#{site.domain}/settings/general")
+      resp = html_response(conn, 200)
+      assert resp =~ user.name
+      assert resp =~ "Getting started"
     end
   end
 
   describe "GET /:domain/settings/people" do
     setup [:create_user, :log_in, :create_site]
 
-    @tag :ee_only
-    test "shows members page with links to CRM for super admin", %{
-      conn: conn,
-      user: user,
-      site: site
-    } do
-      patch_env(:super_admin_user_ids, [user.id])
+    on_ee do
+      test "returns 404 for consolidated view", %{conn: conn, user: user} do
+        {:ok, team} = Plausible.Teams.get_or_create(user)
+        new_site(team: team)
+        new_site(team: team)
+        consolidated_view = new_consolidated_view(team)
 
-      conn = get(conn, "/#{site.domain}/settings/people")
-      resp = html_response(conn, 200)
-
-      assert resp =~ "/crm/auth/user/#{user.id}"
+        conn = get(conn, "/#{consolidated_view.domain}/settings/people")
+        assert html_response(conn, 404)
+      end
     end
 
-    test "does not show CRM links to non-super admin user", %{conn: conn, user: user, site: site} do
+    test "lists current members", %{conn: conn, user: user} do
+      site = new_site(owner: user)
+      editor = add_guest(site, role: :editor)
+      viewer = add_guest(site, role: :viewer)
       conn = get(conn, "/#{site.domain}/settings/people")
       resp = html_response(conn, 200)
 
-      refute resp =~ "/crm/auth/user/#{user.id}"
+      owner_row =
+        text_of_element(resp, "#membership-#{user.id}")
+
+      editor_row = text_of_element(resp, "#membership-#{editor.id}")
+      editor_row_button = text_of_element(resp, "#membership-#{editor.id} button")
+      viewer_row = text_of_element(resp, "#membership-#{viewer.id}")
+      viewer_row_button = text_of_element(resp, "#membership-#{viewer.id} button")
+
+      assert owner_row =~ user.email
+      assert owner_row =~ "Owner"
+
+      assert editor_row =~ editor.email
+      assert editor_row_button == "Guest Editor"
+      refute editor_row =~ "Owner"
+
+      assert viewer_row =~ viewer.email
+      assert viewer_row_button == "Guest Viewer"
+      refute viewer_row =~ "Owner"
+    end
+
+    test "lists pending invitations", %{conn: conn, user: user} do
+      site = new_site(owner: user)
+      i1 = invite_guest(site, "admin@example.com", role: :editor, inviter: user)
+      i2 = invite_guest(site, "viewer@example.com", role: :viewer, inviter: user)
+      conn = get(conn, "/#{site.domain}/settings/people")
+      resp = html_response(conn, 200)
+
+      assert resp |> find("tbody tr") |> Enum.map(&text/1) |> Enum.sort() == [
+               "admin@example.com Editor",
+               "viewer@example.com Viewer"
+             ]
+
+      assert resp =~ i1.invitation_id
+      assert resp =~ i2.invitation_id
+    end
+
+    test "lists pending site transfer", %{conn: conn, user: user} do
+      site = new_site(owner: user)
+      new_owner = new_user()
+
+      st = invite_transfer(site, new_owner, inviter: user)
+
+      conn = get(conn, "/#{site.domain}/settings/people")
+      resp = html_response(conn, 200)
+
+      assert text_of_element(resp, "tbody tr") == "#{new_owner.email} Owner"
+      assert resp =~ st.transfer_id
+    end
+
+    test "does not expose pending invitation and transfer ids to editors", %{
+      conn: conn,
+      user: user
+    } do
+      owner = new_user()
+      site = new_site(owner: owner)
+      add_guest(site, user: user, role: :editor)
+      invitation = invite_guest(site, "viewer@example.com", role: :viewer, inviter: owner)
+      transfer = invite_transfer(site, new_user(), inviter: owner)
+
+      resp = conn |> get("/#{site.domain}/settings/people") |> html_response(200)
+
+      assert resp =~ "viewer@example.com"
+      refute resp =~ invitation.invitation_id
+      refute resp =~ transfer.transfer_id
+    end
+
+    test "renders distinct team management notices to owner", %{conn: conn, user: user} do
+      site = new_site(owner: user)
+      resp = conn |> get("/#{site.domain}/settings/people") |> html_response(200)
+
+      refute resp =~ "A Better Way of Inviting People to a Team"
+      assert resp =~ "A Better Way of Inviting People to Your Team"
+      refute resp =~ "Team members automatically have access to this site."
+
+      team = team_of(user)
+      Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+
+      resp = conn |> get("/#{site.domain}/settings/people") |> html_response(200)
+      refute resp =~ "A Better Way of Inviting People to Your Team"
+      assert resp =~ "Team members automatically have access to this site."
+    end
+
+    test "renders distinct team management notices to editors", %{conn: conn, user: user} do
+      # this can go away once we support multiple teams
+      user |> team_of() |> Repo.delete!()
+      owner = new_user()
+      site = new_site(owner: owner)
+      add_member(team_of(owner), user: user, role: :editor)
+
+      resp = conn |> get("/#{site.domain}/settings/people") |> html_response(200)
+
+      assert resp =~ "A Better Way of Inviting People to a Team"
+      refute resp =~ "A Better Way of Inviting People to Your Team"
+
+      owner |> team_of() |> Teams.Team.setup_changeset() |> Repo.update!()
+
+      resp = conn |> get("/#{site.domain}/settings/people") |> html_response(200)
+
+      refute resp =~ "A Better Way of Inviting People to a Team"
+      refute resp =~ "Team members automatically have access to this site."
+    end
+
+    @tag :ee_only
+    test "does not render team management notice if Teams feature unavailable", %{
+      conn: conn,
+      user: user
+    } do
+      subscribe_to_starter_plan(user)
+
+      site = new_site(owner: user)
+      resp = conn |> get("/#{site.domain}/settings/people") |> html_response(200)
+
+      refute resp =~ "A Better Way of Inviting People"
+    end
+  end
+
+  describe "GET /:domain/settings/visibility" do
+    setup [:create_user, :log_in, :create_site]
+
+    setup %{user: user} do
+      subscribe_to_growth_plan(user)
+      :ok
+    end
+
+    test "shows shared links section", %{conn: conn, site: site} do
+      conn = get(conn, "/#{site.domain}/settings/visibility")
+
+      resp = html_response(conn, 200)
+      assert resp =~ "Add shared link"
+      assert element_exists?(resp, ~s/button#add-shared-link-button/)
+    end
+
+    test "lists shared links with actions", %{conn: conn, site: site} do
+      link1 = insert(:shared_link, site: site, name: "Link 1")
+      link2 = insert(:shared_link, site: site, name: "Link 2")
+
+      conn = get(conn, "/#{site.domain}/settings/visibility")
+      resp = html_response(conn, 200)
+
+      assert resp =~ "Link 1"
+      assert resp =~ "Link 2"
+
+      assert element_exists?(
+               resp,
+               ~s/button[phx-click="edit-shared-link"][phx-value-slug="#{link1.slug}"]/
+             )
+
+      assert element_exists?(
+               resp,
+               ~s/button[phx-click="delete-shared-link"][phx-value-slug="#{link2.slug}"]/
+             )
+    end
+
+    test "shows message when no shared links are configured", %{conn: conn, site: site} do
+      conn = get(conn, "/#{site.domain}/settings/visibility")
+      resp = html_response(conn, 200)
+
+      assert resp =~ "Create your first shared link"
+    end
+
+    test "does not render shared links with special names", %{conn: conn, site: site} do
+      for special_name <- Plausible.Sites.shared_link_special_names() do
+        insert(:shared_link, name: special_name, site: site)
+
+        html =
+          conn
+          |> get("/#{site.domain}/settings/visibility")
+          |> html_response(200)
+
+        refute text_of_element(html, "#shared-links-table") =~ special_name
+      end
     end
   end
 
@@ -530,9 +889,7 @@ defmodule PlausibleWeb.SiteControllerTest do
 
       assert html_response(conn, 200) =~ "Custom event"
       assert html_response(conn, 200) =~ "Visit /register"
-    end
 
-    test "goal names are HTML safe", %{conn: conn, site: site} do
       insert(:goal, site: site, event_name: "<some_event>")
 
       conn = get(conn, "/#{site.domain}/settings/goals")
@@ -574,19 +931,17 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
 
     test "fails to make site public with insufficient permissions", %{conn: conn, user: user} do
-      site = insert(:site, memberships: [build(:site_membership, user: user, role: :viewer)])
+      site = new_site()
+      add_guest(site, user: user, role: :viewer)
       conn = post(conn, "/sites/#{site.domain}/make-public")
       assert conn.status == 404
       refute Repo.get(Plausible.Site, site.id).public
     end
 
     test "fails to make foreign site public", %{conn: my_conn, user: me} do
-      _my_site = insert(:site, memberships: [build(:site_membership, user: me, role: :owner)])
-
-      other_user = insert(:user)
-
-      other_site =
-        insert(:site, memberships: [build(:site_membership, user: other_user, role: "owner")])
+      _my_site = new_site(owner: me)
+      other_user = new_user()
+      other_site = new_site(owner: other_user)
 
       my_conn = post(my_conn, "/sites/#{other_site.domain}/make-public")
       assert my_conn.status == 404
@@ -612,7 +967,7 @@ defmodule PlausibleWeb.SiteControllerTest do
     setup [:create_user, :log_in, :create_site]
 
     test "deletes the site", %{conn: conn, user: user} do
-      site = insert(:site, members: [user])
+      site = new_site(owner: user)
       insert(:google_auth, user: user, site: site)
       insert(:spike_notification, site: site)
       insert(:drop_notification, site: site)
@@ -623,7 +978,8 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
 
     test "fails to delete a site with insufficient permissions", %{conn: conn, user: user} do
-      site = insert(:site, memberships: [build(:site_membership, user: user, role: :viewer)])
+      site = new_site()
+      add_guest(site, user: user, role: :viewer)
       insert(:google_auth, user: user, site: site)
       insert(:spike_notification, site: site)
 
@@ -634,12 +990,9 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
 
     test "fails to delete a foreign site", %{conn: my_conn, user: me} do
-      _my_site = insert(:site, memberships: [build(:site_membership, user: me, role: :owner)])
-
-      other_user = insert(:user)
-
-      other_site =
-        insert(:site, memberships: [build(:site_membership, user: other_user, role: "owner")])
+      _my_site = new_site(owner: me)
+      other_user = new_user()
+      other_site = new_site(owner: other_user)
 
       insert(:google_auth, user: other_user, site: other_site)
       insert(:spike_notification, site: other_site)
@@ -682,11 +1035,26 @@ defmodule PlausibleWeb.SiteControllerTest do
                "/#{URI.encode_www_form(site.domain)}/settings/integrations"
     end
 
+    test "won't crash if associated google auth has been already deleted", %{
+      conn: conn1,
+      user: user,
+      site: site
+    } do
+      insert(:google_auth, user: user, site: site)
+      delete(conn1, "/#{site.domain}/settings/google-search")
+      conn = delete(conn1, "/#{site.domain}/settings/google-search")
+
+      refute Repo.exists?(Plausible.Site.GoogleAuth)
+
+      assert redirected_to(conn, 302) ==
+               "/#{URI.encode_www_form(site.domain)}/settings/integrations"
+    end
+
     test "fails to delete associated google auth from the outside", %{
       conn: conn,
       user: user
     } do
-      other_site = insert(:site)
+      other_site = new_site()
       insert(:google_auth, user: user, site: other_site)
       conn = delete(conn, "/#{URI.encode_www_form(other_site.domain)}/settings/google-search")
 
@@ -702,12 +1070,11 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn = get(conn, "/#{site.domain}/settings/imports-exports")
       resp = html_response(conn, 200)
 
-      assert text_of_attr(resp, ~s|a[href]|, "href") =~
-               "https://accounts.google.com/o/oauth2/"
+      assert element_exists?(resp, ~s|a[href^="https://accounts.google.com/o/oauth2/"]|)
 
-      assert resp =~ "Import Data"
-      assert resp =~ "There are no imports yet"
-      assert resp =~ "Export Data"
+      assert(resp =~ "Import data")
+      assert resp =~ "Import your first data"
+      assert resp =~ "Export data"
     end
 
     test "renders imports in import list", %{conn: conn, site: site} do
@@ -727,8 +1094,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       conn = get(conn, "/#{site.domain}/settings/imports-exports")
       resp = html_response(conn, 200)
 
-      buttons = find(resp, ~s|a[data-method="delete"]|)
-      assert length(buttons) == 4
+      assert elem_count(resp, ~s|a[data-method="delete"]|) == 4
 
       assert resp =~ "Google Analytics (123456)"
       assert resp =~ "9.9k"
@@ -846,6 +1212,20 @@ defmodule PlausibleWeb.SiteControllerTest do
       assert resp =~ "Google Search Console integration"
       assert resp =~ "google-integration"
     end
+
+    @tag :ee_only
+    test "renders looker studio integration section", %{conn: conn, site: site} do
+      conn = get(conn, "/#{site.domain}/settings/integrations")
+      resp = html_response(conn, 200)
+      assert resp =~ "Google Looker Studio Connector"
+    end
+
+    @tag :ce_build_only
+    test "does not render looker studio integration section", %{conn: conn, site: site} do
+      conn = get(conn, "/#{site.domain}/settings/integrations")
+      resp = html_response(conn, 200)
+      refute resp =~ "Google Looker Studio Connector"
+    end
   end
 
   describe "GET /:domain/integrations (search-console)" do
@@ -859,7 +1239,7 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
 
     test "displays Continue with Google link", %{conn: conn, user: user} do
-      site = insert(:site, domain: "notconnectedyet.example.com", members: [user])
+      site = new_site(domain: "notconnectedyet.example.com", owner: user)
 
       conn = get(conn, "/#{site.domain}/settings/integrations")
       resp = html_response(conn, 200)
@@ -961,128 +1341,6 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
   end
 
-  describe "PUT /:domain/settings/features/visibility/:setting" do
-    def query_conn_with_some_url(context) do
-      {:ok, Map.put(context, :conn_with_url, get(context.conn, "/some_parent_path"))}
-    end
-
-    setup [:create_user, :log_in, :query_conn_with_some_url]
-
-    for {title, setting} <- %{
-          "Goals" => :conversions_enabled,
-          "Funnels" => :funnels_enabled,
-          "Custom Properties" => :props_enabled
-        } do
-      test "can toggle #{title} with admin access", %{
-        user: user,
-        conn: conn0,
-        conn_with_url: conn_with_url
-      } do
-        site =
-          insert(:site,
-            memberships: [
-              build(:site_membership, user: build(:user), role: :owner),
-              build(:site_membership, user: user, role: :admin)
-            ]
-          )
-
-        conn =
-          put(
-            conn0,
-            PlausibleWeb.Components.Site.Feature.target(
-              site,
-              unquote(setting),
-              conn_with_url,
-              false
-            )
-          )
-
-        assert Phoenix.Flash.get(conn.assigns.flash, :success) ==
-                 "#{unquote(title)} are now hidden from your dashboard"
-
-        assert redirected_to(conn, 302) =~ "/some_parent_path"
-
-        assert %{unquote(setting) => false} = Plausible.Sites.get_by_domain(site.domain)
-
-        conn =
-          put(
-            conn0,
-            PlausibleWeb.Components.Site.Feature.target(
-              site,
-              unquote(setting),
-              conn_with_url,
-              true
-            )
-          )
-
-        assert Phoenix.Flash.get(conn.assigns.flash, :success) ==
-                 "#{unquote(title)} are now visible again on your dashboard"
-
-        assert redirected_to(conn, 302) =~ "/some_parent_path"
-
-        assert %{unquote(setting) => true} = Plausible.Sites.get_by_domain(site.domain)
-      end
-    end
-
-    for {title, setting} <- %{
-          "Goals" => :conversions_enabled,
-          "Funnels" => :funnels_enabled,
-          "Properties" => :props_enabled
-        } do
-      test "cannot toggle #{title} with viewer access", %{
-        user: user,
-        conn: conn0,
-        conn_with_url: conn_with_url
-      } do
-        site = insert(:site)
-        insert(:site_membership, user: user, site: site, role: :viewer)
-
-        conn =
-          put(
-            conn0,
-            PlausibleWeb.Components.Site.Feature.target(
-              site,
-              unquote(setting),
-              conn_with_url,
-              false
-            )
-          )
-
-        assert conn.status == 404
-        assert conn.halted
-      end
-    end
-
-    test "setting feature visibility is idempotent", %{
-      user: user,
-      conn: conn0,
-      conn_with_url: conn_with_url
-    } do
-      site = insert(:site)
-      insert(:site_membership, user: user, site: site, role: :admin)
-
-      setting = :funnels_enabled
-
-      conn =
-        put(
-          conn0,
-          PlausibleWeb.Components.Site.Feature.target(site, setting, conn_with_url, false)
-        )
-
-      assert %{^setting => false} = Plausible.Sites.get_by_domain(site.domain)
-      assert redirected_to(conn, 302) =~ "/some_parent_path"
-
-      conn =
-        put(
-          conn0,
-          PlausibleWeb.Components.Site.Feature.target(site, setting, conn_with_url, false)
-        )
-
-      assert %{^setting => false} = Plausible.Sites.get_by_domain(site.domain)
-      assert redirected_to(conn, 302) =~ "/some_parent_path"
-    end
-  end
-
   describe "POST /sites/:domain/weekly-report/enable" do
     setup [:create_user, :log_in, :create_site]
 
@@ -1124,7 +1382,7 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
 
     test "fails to delete the weekly report record for a foreign site", %{conn: conn} do
-      site = insert(:site)
+      site = new_site()
       insert(:weekly_report, site: site)
 
       post(conn, "/sites/#{site.domain}/weekly-report/disable")
@@ -1159,7 +1417,7 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
 
     test "fails to remove a recipient from the weekly report in a foreign website", %{conn: conn} do
-      site = insert(:site)
+      site = new_site()
       insert(:weekly_report, site: site, recipients: ["recipient@email.com"])
 
       conn1 = delete(conn, "/sites/#{site.domain}/weekly-report/recipients/recipient@email.com")
@@ -1242,7 +1500,7 @@ defmodule PlausibleWeb.SiteControllerTest do
     test "fails to remove a recipient from the monthly report in a foreign website", %{
       conn: conn
     } do
-      site = insert(:site)
+      site = new_site()
       insert(:monthly_report, site: site, recipients: ["recipient@email.com"])
 
       conn1 = delete(conn, "/sites/#{site.domain}/monthly-report/recipients/recipient@email.com")
@@ -1371,7 +1629,7 @@ defmodule PlausibleWeb.SiteControllerTest do
       test "fails to remove a recipient from the #{type} notification in a foreign website", %{
         conn: conn
       } do
-        site = insert(:site)
+        site = new_site()
         insert(:"#{unquote(type)}_notification", site: site, recipients: ["recipient@email.com"])
 
         conn =
@@ -1401,97 +1659,8 @@ defmodule PlausibleWeb.SiteControllerTest do
     end
   end
 
-  describe "GET /sites/:domain/shared-links/new" do
-    setup [:create_user, :log_in, :create_site]
-
-    test "shows form for new shared link", %{conn: conn, site: site} do
-      conn = get(conn, "/sites/#{site.domain}/shared-links/new")
-
-      assert html_response(conn, 200) =~ "New Shared Link"
-    end
-  end
-
-  describe "POST /sites/:domain/shared-links" do
-    setup [:create_user, :log_in, :create_site]
-
-    test "creates shared link without password", %{conn: conn, site: site} do
-      post(conn, "/sites/#{site.domain}/shared-links", %{
-        "shared_link" => %{"name" => "Link name"}
-      })
-
-      link = Repo.one(Plausible.Site.SharedLink)
-
-      refute is_nil(link.slug)
-      assert is_nil(link.password_hash)
-      assert link.name == "Link name"
-    end
-
-    test "creates shared link with password", %{conn: conn, site: site} do
-      post(conn, "/sites/#{site.domain}/shared-links", %{
-        "shared_link" => %{"password" => "password", "name" => "New name"}
-      })
-
-      link = Repo.one(Plausible.Site.SharedLink)
-
-      refute is_nil(link.slug)
-      refute is_nil(link.password_hash)
-      assert link.name == "New name"
-    end
-  end
-
-  describe "GET /sites/:domain/shared-links/edit" do
-    setup [:create_user, :log_in, :create_site]
-
-    test "shows form to edit shared link", %{conn: conn, site: site} do
-      link = insert(:shared_link, site: site)
-      conn = get(conn, "/sites/#{site.domain}/shared-links/#{link.slug}/edit")
-
-      assert html_response(conn, 200) =~ "Edit Shared Link"
-    end
-  end
-
-  describe "PUT /sites/:domain/shared-links/:slug" do
-    setup [:create_user, :log_in, :create_site]
-
-    test "can update link name", %{conn: conn, site: site} do
-      link = insert(:shared_link, site: site)
-
-      put(conn, "/sites/#{site.domain}/shared-links/#{link.slug}", %{
-        "shared_link" => %{"name" => "Updated link name"}
-      })
-
-      link = Repo.one(Plausible.Site.SharedLink)
-
-      assert link.name == "Updated link name"
-    end
-  end
-
-  describe "DELETE /sites/:domain/shared-links/:slug" do
-    setup [:create_user, :log_in, :create_site]
-
-    test "deletes shared link", %{conn: conn, site: site} do
-      link = insert(:shared_link, site: site)
-
-      conn = delete(conn, "/sites/#{site.domain}/shared-links/#{link.slug}")
-
-      refute Repo.one(Plausible.Site.SharedLink)
-      assert redirected_to(conn, 302) =~ "/#{URI.encode_www_form(site.domain)}/settings"
-      assert Phoenix.Flash.get(conn.assigns.flash, :success) == "Shared Link deleted"
-    end
-
-    test "fails to delete shared link from the outside", %{conn: conn, site: site} do
-      other_site = insert(:site)
-      link = insert(:shared_link, site: other_site)
-
-      conn = delete(conn, "/sites/#{site.domain}/shared-links/#{link.slug}")
-
-      assert Repo.one(Plausible.Site.SharedLink)
-      assert html_response(conn, 404)
-    end
-  end
-
   describe "DELETE /:domain/settings/:forget_import/:import_id" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "removes site import, associated data and cancels oban job for a particular import", %{
       conn: conn,
@@ -1503,7 +1672,7 @@ defmodule PlausibleWeb.SiteControllerTest do
           site,
           user,
           start_date: ~D[2022-01-01],
-          end_date: Timex.today()
+          end_date: Date.utc_today()
         )
 
       %{args: %{import_id: import_id}} = job
@@ -1520,8 +1689,6 @@ defmodule PlausibleWeb.SiteControllerTest do
       imports = Plausible.Imported.list_all_imports(site)
 
       assert Enum.find(imports, &(&1.id == import_id))
-
-      site = Plausible.Imported.load_import_data(site)
 
       assert eventually(fn ->
                count = Plausible.Stats.Clickhouse.imported_pageview_count(site)
@@ -1569,14 +1736,14 @@ defmodule PlausibleWeb.SiteControllerTest do
   end
 
   describe "DELETE /:domain/settings/forget_imported" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "removes actual imported data from Clickhouse", %{conn: conn, user: user, site: site} do
       Plausible.Imported.NoopImporter.new_import(
         site,
         user,
         start_date: ~D[2022-01-01],
-        end_date: Timex.today()
+        end_date: Date.utc_today()
       )
 
       populate_stats(site, [
@@ -1597,7 +1764,7 @@ defmodule PlausibleWeb.SiteControllerTest do
           site,
           user,
           start_date: ~D[2022-01-01],
-          end_date: Timex.today()
+          end_date: Date.utc_today()
         )
 
       populate_stats(site, [
@@ -1607,95 +1774,6 @@ defmodule PlausibleWeb.SiteControllerTest do
       delete(conn, "/#{site.domain}/settings/forget-imported")
 
       assert Repo.reload(job).state == "cancelled"
-    end
-  end
-
-  describe "domain change" do
-    setup [:create_user, :log_in, :create_site]
-
-    test "shows domain change in the settings form", %{conn: conn, site: site} do
-      conn = get(conn, Routes.site_path(conn, :settings_general, site.domain))
-      resp = html_response(conn, 200)
-
-      assert resp =~ "Site Domain"
-      assert resp =~ "Change Domain"
-      assert resp =~ Routes.site_path(conn, :change_domain, site.domain)
-    end
-
-    test "domain change form renders", %{conn: conn, site: site} do
-      conn = get(conn, Routes.site_path(conn, :change_domain, site.domain))
-      resp = html_response(conn, 200)
-      assert resp =~ Routes.site_path(conn, :change_domain_submit, site.domain)
-
-      assert text(resp) =~
-               "Once you change your domain, you must update Plausible Installation on your site within 72 hours"
-    end
-
-    test "domain change form submission when no change is made", %{conn: conn, site: site} do
-      conn =
-        put(conn, Routes.site_path(conn, :change_domain_submit, site.domain), %{
-          "site" => %{"domain" => site.domain}
-        })
-
-      resp = html_response(conn, 200)
-      assert resp =~ "New domain must be different than the current one"
-    end
-
-    test "domain change form submission to an existing domain", %{conn: conn, site: site} do
-      another_site = insert(:site)
-
-      conn =
-        put(conn, Routes.site_path(conn, :change_domain_submit, site.domain), %{
-          "site" => %{"domain" => another_site.domain}
-        })
-
-      resp = html_response(conn, 200)
-      assert resp =~ "This domain cannot be registered"
-
-      site = Repo.reload!(site)
-      assert site.domain != another_site.domain
-      assert is_nil(site.domain_changed_from)
-    end
-
-    test "domain change form submission to a domain in transition period", %{
-      conn: conn,
-      site: site
-    } do
-      another_site = insert(:site, domain_changed_from: "foo.example.com")
-
-      conn =
-        put(conn, Routes.site_path(conn, :change_domain_submit, site.domain), %{
-          "site" => %{"domain" => "foo.example.com"}
-        })
-
-      resp = html_response(conn, 200)
-      assert resp =~ "This domain cannot be registered"
-
-      site = Repo.reload!(site)
-      assert site.domain != another_site.domain
-      assert is_nil(site.domain_changed_from)
-    end
-
-    test "domain change successful form submission redirects to installation", %{
-      conn: conn,
-      site: site
-    } do
-      original_domain = site.domain
-      new_domain = "â-example.com"
-
-      conn =
-        put(conn, Routes.site_path(conn, :change_domain_submit, site.domain), %{
-          "site" => %{"domain" => new_domain}
-        })
-
-      assert redirected_to(conn) ==
-               Routes.site_path(conn, :installation, new_domain,
-                 flow: PlausibleWeb.Flows.domain_change()
-               )
-
-      site = Repo.reload!(site)
-      assert site.domain == new_domain
-      assert site.domain_changed_from == original_domain
     end
   end
 
@@ -1709,6 +1787,133 @@ defmodule PlausibleWeb.SiteControllerTest do
       delete(conn, Routes.site_path(conn, :reset_stats, site.domain))
 
       assert Repo.reload(site).stats_start_date == nil
+    end
+  end
+
+  describe "change team" do
+    setup [:create_user, :log_in, :create_site]
+
+    test "no change team section appears when <1 team", %{conn: conn, site: site} do
+      conn = get(conn, Routes.site_path(conn, :settings_danger_zone, site.domain))
+      html = html_response(conn, 200)
+      assert html =~ "Danger zone"
+      assert html =~ "Delete #{site.domain}"
+      refute html =~ "Change #{site.domain} team"
+    end
+
+    test "change team section appears when >1 team", %{user: user, conn: conn, site: site} do
+      join_2nd_team(user)
+
+      conn = get(conn, Routes.site_path(conn, :settings_danger_zone, site.domain))
+      html = html_response(conn, 200)
+      assert html =~ "Danger zone"
+      assert html =~ "Delete #{site.domain}"
+      assert html =~ "Change #{site.domain} team"
+    end
+
+    test "change team form renders", %{user: user, conn: conn, site: site} do
+      join_2nd_team(user)
+
+      conn = get(conn, Routes.membership_path(conn, :change_team_form, site.domain))
+      html = html_response(conn, 200)
+      assert html =~ "Change the team of #{site.domain}"
+
+      assert element_exists?(
+               html,
+               ~s|form[action="#{Routes.membership_path(conn, :change_team, site.domain)}"]|
+             )
+
+      assert element_exists?(html, ~s|button[type=submit]|)
+    end
+
+    @tag :ee_only
+    test "change team form error: destination team has no subscription", %{
+      user: user,
+      conn: conn,
+      site: site
+    } do
+      team2 = join_2nd_team(user)
+
+      conn =
+        post(
+          conn,
+          Routes.membership_path(conn, :change_team, site.domain,
+            team_identifier: team2.identifier
+          )
+        )
+
+      html = html_response(conn, 200)
+      assert text(html) =~ "This team doesn't have a subscription"
+    end
+
+    @tag :ee_only
+    test "change team form error: subscription insufficient", %{
+      user: user,
+      conn: conn,
+      site: site
+    } do
+      team2 = join_2nd_team(user, subscribe?: true)
+
+      generate_usage_for(site, 11_000, NaiveDateTime.utc_now() |> NaiveDateTime.shift(day: -5))
+      generate_usage_for(site, 11_000, NaiveDateTime.utc_now() |> NaiveDateTime.shift(day: -35))
+
+      conn =
+        post(
+          conn,
+          Routes.membership_path(conn, :change_team, site.domain,
+            team_identifier: team2.identifier
+          )
+        )
+
+      html = html_response(conn, 200)
+
+      assert text(html) =~ "This site's usage is over the limits of the team's subscription"
+    end
+
+    test "change team form error: unknown team identifier", %{
+      conn: conn,
+      site: site
+    } do
+      assert_raise Ecto.NoResultsError, fn ->
+        post(
+          conn,
+          Routes.membership_path(conn, :change_team, site.domain,
+            team_identifier: Ecto.UUID.generate()
+          )
+        )
+      end
+    end
+
+    test "successfully changes team", %{
+      user: user,
+      conn: conn,
+      site: site
+    } do
+      team2 = join_2nd_team(user, subscribe?: true)
+
+      conn =
+        post(
+          conn,
+          Routes.membership_path(conn, :change_team, site.domain,
+            team_identifier: team2.identifier
+          )
+        )
+
+      assert redirected_to(conn) == "/sites?__team=#{team2.identifier}"
+      assert Phoenix.Flash.get(conn.assigns.flash, :success) =~ "Site team was changed"
+    end
+
+    defp join_2nd_team(user, opts \\ []) do
+      another = new_user()
+      new_site(owner: another)
+      team2 = team_of(another)
+      add_member(team2, user: user, role: :admin)
+
+      if opts[:subscribe?] do
+        subscribe_to_growth_plan(another)
+      end
+
+      team2
     end
   end
 end

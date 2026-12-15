@@ -18,21 +18,22 @@
 
   <:subtitle :if={@has_email_code?}>
     <p class="truncate">
-      Please enter the 4-digit code we sent to <b><%= @conn.assigns[:current_user].email %></b>
+      Please enter the 4-digit code we sent to <b>{@conn.assigns[:current_user].email}</b>
     </p>
   </:subtitle>
 
   <:subtitle :if={!@has_email_code?}>
     <p class="truncate">
-      A 4-digit activation code will be sent to <b><%= @conn.assigns[:current_user].email %></b>
+      A 4-digit activation code will be sent to <b>{@conn.assigns[:current_user].email}</b>
     </p>
   </:subtitle>
 
   <div :if={@has_email_code?}>
     <.form :let={f} for={@conn} action={@form_submit_url}>
+      <.input type="hidden" field={f[:team_identifier]} />
       <.input
         field={f[:code]}
-        class="tracking-widest font-medium shadow-sm focus:ring-indigo-500 focus:border-indigo-500 block w-36 px-8 border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-200 dark:bg-gray-900 text-center"
+        class="tracking-widest font-medium shadow-xs focus:ring-indigo-500 focus:border-indigo-500 block w-36 px-8 border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-200 dark:bg-gray-900 text-center"
         oninput="this.value=this.value.replace(/[^0-9]/g, ''); if (this.value.length >= 4) document.getElementById('submit').focus()"
         onclick="this.select();"
         maxlength="4"
@@ -46,7 +47,7 @@
     </.form>
   </div>
 
-  <%= error_tag(assigns, :error) %>
+  <.error>{@error}</.error>
 
   <div :if={!@has_email_code?}>
     <.button_link method="post" class="w-full" href="/activate/request-code">
@@ -65,7 +66,7 @@
         <.styled_link href="/activate/request-code" method="post">
           Send a new code
         </.styled_link>
-        to <%= @conn.assigns[:current_user].email %>
+        to {@conn.assigns[:current_user].email}
       </:item>
       <:item :if={ee?()}>
         <.styled_link href="https://plausible.io/contact" new_tab={true}>
@@ -88,7 +89,7 @@
         <.styled_link method="post" href={Routes.settings_path(@conn, :cancel_update_email)}>
           Change email back to
         </.styled_link>
-        <%= @conn.assigns[:current_user].previous_email %>
+        {@conn.assigns[:current_user].previous_email}
       </:item>
 
       <:item :if={not @has_any_memberships?}>

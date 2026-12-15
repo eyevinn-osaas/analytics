@@ -3,7 +3,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
 
   @user_id Enum.random(1000..9999)
 
-  setup [:create_user, :create_new_site, :create_api_key, :use_api_key]
+  setup [:create_user, :create_site, :create_api_key, :use_api_key]
 
   test "aggregates a single metric", %{conn: conn, site: site} do
     populate_stats(site, [
@@ -101,11 +101,11 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
              ]
     end
 
-    test "does not count pageleave events towards the events metric in a simple aggregate query",
+    test "does not count engagement events towards the events metric in a simple aggregate query",
          %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview, user_id: 234, timestamp: ~N[2021-01-01 00:00:00]),
-        build(:event, user_id: 234, name: "pageleave", timestamp: ~N[2021-01-01 00:00:01])
+        build(:engagement, user_id: 234, timestamp: ~N[2021-01-01 00:00:01])
       ])
 
       conn =
@@ -120,13 +120,13 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
              ]
     end
 
-    test "pageleave events do not affect bounce rate and visit duration", %{
+    test "engagement events do not affect bounce rate and visit duration", %{
       conn: conn,
       site: site
     } do
       populate_stats(site, [
         build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:00]),
-        build(:event, user_id: 123, name: "pageleave", timestamp: ~N[2021-01-01 00:00:03])
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:03])
       ])
 
       conn =
@@ -145,7 +145,6 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
       populate_stats(site, [
         build(:pageview,
           referrer_source: "Google",
-          channel: "Organic Search",
           user_id: @user_id,
           timestamp: ~N[2021-01-01 00:00:00]
         ),
@@ -269,6 +268,62 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
 
       assert json_response(conn, 200)["results"] == [
                %{"metrics" => [2, 1, 0, 1500], "dimensions" => []}
+             ]
+    end
+
+    test "can filter by utm_medium case insensitively", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview,
+          utm_medium: "Social",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:pageview,
+          utm_medium: "SOCIAL",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:25:00]
+        ),
+        build(:pageview, timestamp: ~N[2021-01-01 00:00:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["pageviews", "visitors", "bounce_rate", "visit_duration"],
+          "filters" => [["is", "visit:utm_medium", ["sociaL"], %{"case_sensitive" => false}]]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [2, 1, 0, 1500], "dimensions" => []}
+             ]
+    end
+
+    test "can filter by is_not utm_medium case insensitively", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview,
+          utm_medium: "Social",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:pageview,
+          utm_medium: "SOCIAL",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:25:00]
+        ),
+        build(:pageview, timestamp: ~N[2021-01-01 00:00:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["pageviews"],
+          "filters" => [["is_not", "visit:utm_medium", ["sociaL"], %{"case_sensitive" => false}]]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [1], "dimensions" => []}
              ]
     end
 
@@ -622,6 +677,43 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
       assert json_response(conn, 200)["results"] == [%{"metrics" => [2, 3], "dimensions" => []}]
     end
 
+    test "filtering by a custom event goal (case insensitive)", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Signup",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:25:00]
+        ),
+        build(:event,
+          name: "Signup",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:25:00]
+        ),
+        build(:event,
+          name: "NotConfigured",
+          timestamp: ~N[2021-01-01 00:25:00]
+        )
+      ])
+
+      insert(:goal, %{site: site, event_name: "Signup"})
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "events"],
+          "filters" => [
+            ["is", "event:goal", ["signup"], %{"case_sensitive" => false}]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [2, 3], "dimensions" => []}]
+    end
+
     test "filtering by a revenue goal", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:event,
@@ -820,6 +912,46 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
       assert json_response(conn, 200)["results"] == [%{"metrics" => [2], "dimensions" => []}]
     end
 
+    test "contains page filter case insensitive", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, pathname: "/en/page1"),
+        build(:pageview, pathname: "/EN/page2"),
+        build(:pageview, pathname: "/pl/page1")
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains", "event:page", ["/En/"], %{"case_sensitive" => false}]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [2], "dimensions" => []}]
+    end
+
+    test "contains_not page filter case insensitive", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, pathname: "/en/page1"),
+        build(:pageview, pathname: "/EN/page2"),
+        build(:pageview, pathname: "/pl/page1")
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains_not", "event:page", ["/En/"], %{"case_sensitive" => false}]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [1], "dimensions" => []}]
+    end
+
     test "contains_not page filter", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview, pathname: "/en/page1"),
@@ -916,6 +1048,94 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
       assert json_response(conn, 200)["results"] == [%{"metrics" => [3], "dimensions" => []}]
     end
 
+    test "contains source filter with no ref value match", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, referrer: ""),
+        build(:pageview, referrer_source: "Google"),
+        build(:pageview, referrer_source: "https://DirectX.com")
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains", "visit:source", ["Direct"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [2], "dimensions" => []}]
+    end
+
+    test "contains not source filter with no ref value match", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, referrer: ""),
+        build(:pageview, referrer_source: "Google"),
+        build(:pageview, referrer_source: "https://DirectX.com")
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains_not", "visit:source", ["Direct"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [1], "dimensions" => []}]
+    end
+
+    test "contains source filter with no ref value match combined with member filter", %{
+      conn: conn,
+      site: site
+    } do
+      populate_stats(site, [
+        build(:pageview, referrer: ""),
+        build(:pageview, referrer_source: "Google"),
+        build(:pageview, referrer_source: "Bing"),
+        build(:pageview, referrer_source: "https://DirectX.com")
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains", "visit:source", ["Direct", "Google"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [3], "dimensions" => []}]
+    end
+
+    test "contains source filter with no ref value match without case sensitivity", %{
+      conn: conn,
+      site: site
+    } do
+      populate_stats(site, [
+        build(:pageview, referrer: ""),
+        build(:pageview, referrer_source: "Google"),
+        build(:pageview, referrer_source: "Bing"),
+        build(:pageview, referrer_source: "https://DirectX.com")
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains", "visit:source", ["direct"], %{"case_sensitive" => false}]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [2], "dimensions" => []}]
+    end
+
     test "`matches` operator", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview, pathname: "/user/1234"),
@@ -1004,6 +1224,88 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
           "filters" => [
             ["contains", "event:props:tier", ["small"]],
             ["contains_not", "event:props:value", ["b", "c"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [1], "dimensions" => []}]
+    end
+
+    test "`contains` operator with custom properties case insensitive", %{
+      conn: conn,
+      site: site
+    } do
+      populate_stats(site, [
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["large-1"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["Small-1"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["mall-1"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["SMALL-2"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["small-2"]
+        ),
+        build(:pageview)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains", "event:props:name", ["maLL"], %{"case_sensitive" => false}]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"metrics" => [4], "dimensions" => []}]
+    end
+
+    test "`contains_not` operator with custom properties case insensitive", %{
+      conn: conn,
+      site: site
+    } do
+      populate_stats(site, [
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["large-1"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["Small-1"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["mall-1"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["SMALL-2"]
+        ),
+        build(:pageview,
+          "meta.key": ["name"],
+          "meta.value": ["small-2"]
+        ),
+        build(:pageview)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors"],
+          "filters" => [
+            ["contains_not", "event:props:name", ["maLL"], %{"case_sensitive" => false}]
           ]
         })
 
@@ -1382,7 +1684,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
 
     test "timeseries with quarter-hour timezone", %{conn: conn, user: user} do
       # GMT+05:45
-      site = insert(:site, timezone: "Asia/Katmandu", members: [user])
+      site = new_site(timezone: "Asia/Katmandu", owner: user)
 
       populate_stats(site, [
         build(:pageview, timestamp: ~N[2021-01-02 05:00:00]),
@@ -1406,6 +1708,44 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
                %{"dimensions" => ["2021-01-02 10:00:00"], "metrics" => [1]},
                %{"dimensions" => ["2021-01-02 11:00:00"], "metrics" => [4]},
                %{"dimensions" => ["2021-01-02 12:00:00"], "metrics" => [2]}
+             ]
+    end
+
+    test "visitors and visits are smeared across time:hour buckets but visit_duration is not", %{
+      conn: conn,
+      site: site
+    } do
+      populate_stats(site, [
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 00:20:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 00:40:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 01:00:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 01:20:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 01:40:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 02:00:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 02:20:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 02:40:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 03:00:00]),
+        build(:pageview, user_id: 1, timestamp: ~N[2021-01-01 03:20:00]),
+        build(:pageview, user_id: 2, timestamp: ~N[2021-01-01 01:05:00]),
+        build(:pageview, user_id: 2, timestamp: ~N[2021-01-01 01:10:00]),
+        build(:pageview, user_id: 3, timestamp: ~N[2021-01-01 02:10:00]),
+        build(:pageview, user_id: 3, timestamp: ~N[2021-01-01 02:20:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visits", "visitors", "visit_duration", "pageviews"],
+          "date_range" => ["2021-01-01", "2021-01-01"],
+          "dimensions" => ["time:hour"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["2021-01-01 00:00:00"], "metrics" => [1, 1, 0, 3]},
+               %{"dimensions" => ["2021-01-01 01:00:00"], "metrics" => [2, 2, 300, 5]},
+               %{"dimensions" => ["2021-01-01 02:00:00"], "metrics" => [2, 2, 600, 5]},
+               %{"dimensions" => ["2021-01-01 03:00:00"], "metrics" => [1, 1, 12_000, 2]}
              ]
     end
   end
@@ -1445,15 +1785,14 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
   test "breakdown by visit:channel", %{conn: conn, site: site} do
     populate_stats(site, [
       build(:pageview,
-        channel: "Organic Search",
+        referrer_source: "Google",
         timestamp: ~N[2021-01-01 00:00:00]
       ),
       build(:pageview,
-        channel: "Organic Search",
+        referrer_source: "Google",
         timestamp: ~N[2021-01-01 00:25:00]
       ),
       build(:pageview,
-        channel: "",
         timestamp: ~N[2021-01-01 00:00:00]
       )
     ])
@@ -1592,8 +1931,8 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
 
       assert results == [
                %{"dimensions" => [unquote(value1)], "metrics" => [3, 50]},
-               %{"dimensions" => [unquote(value2)], "metrics" => [2, 33.3]},
-               %{"dimensions" => [unquote(blank_value)], "metrics" => [1, 16.7]}
+               %{"dimensions" => [unquote(value2)], "metrics" => [2, 33.33]},
+               %{"dimensions" => [unquote(blank_value)], "metrics" => [1, 16.67]}
              ]
     end
   end
@@ -2589,6 +2928,39 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
            ]
   end
 
+  test "goal contains filter for goal breakdown (case insensitive)", %{conn: conn, site: site} do
+    populate_stats(site, [
+      build(:event, name: "Onboarding conversion: Step 1"),
+      build(:event, name: "Onboarding conversion: Step 1"),
+      build(:event, name: "Onboarding conversion: Step 2"),
+      build(:event, name: "Unrelated"),
+      build(:pageview, pathname: "/conversion")
+    ])
+
+    insert(:goal, site: site, event_name: "Onboarding conversion: Step 1")
+    insert(:goal, site: site, event_name: "Onboarding conversion: Step 2")
+    insert(:goal, site: site, event_name: "Unrelated")
+    insert(:goal, site: site, page_path: "/conversion")
+
+    conn =
+      post(conn, "/api/v2/query", %{
+        "site_id" => site.domain,
+        "metrics" => ["visitors"],
+        "date_range" => "all",
+        "dimensions" => ["event:goal"],
+        "filters" => [
+          ["contains", "event:goal", ["step"], %{"case_sensitive" => false}]
+        ]
+      })
+
+    %{"results" => results} = json_response(conn, 200)
+
+    assert results == [
+             %{"dimensions" => ["Onboarding conversion: Step 1"], "metrics" => [2]},
+             %{"dimensions" => ["Onboarding conversion: Step 2"], "metrics" => [1]}
+           ]
+  end
+
   test "mixed multi-goal filter for breakdown by visit:country", %{conn: conn, site: site} do
     populate_stats(site, [
       build(:pageview, country_code: "EE", pathname: "/en/register"),
@@ -2815,6 +3187,43 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
            ]
   end
 
+  test "IN filter for event:name case insensitive", %{conn: conn, site: site} do
+    populate_stats(site, [
+      build(:event,
+        name: "Signup",
+        timestamp: ~N[2021-01-01 00:00:00]
+      ),
+      build(:event,
+        name: "Signup",
+        timestamp: ~N[2021-01-01 00:00:00]
+      ),
+      build(:event,
+        name: "Login",
+        timestamp: ~N[2021-01-01 00:00:00]
+      ),
+      build(:event,
+        name: "Irrelevant",
+        timestamp: ~N[2021-01-01 00:00:00]
+      )
+    ])
+
+    conn =
+      post(conn, "/api/v2/query", %{
+        "site_id" => site.domain,
+        "metrics" => ["visitors"],
+        "date_range" => "all",
+        "filters" => [
+          ["is", "event:name", ["signup", "LOGIN"], %{"case_sensitive" => false}]
+        ]
+      })
+
+    %{"results" => results} = json_response(conn, 200)
+
+    assert results == [
+             %{"dimensions" => [], "metrics" => [3]}
+           ]
+  end
+
   test "IN filter for event:props:*", %{conn: conn, site: site} do
     populate_stats(site, [
       build(:pageview,
@@ -2883,6 +3292,12 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
         timestamp: ~N[2021-01-01 00:00:00]
       ),
       build(:pageview,
+        browser: "Chrome",
+        "meta.key": ["browser", "prop"],
+        "meta.value": ["Chrome", "target_value"],
+        timestamp: ~N[2021-01-01 00:00:00]
+      ),
+      build(:pageview,
         browser: "Firefox",
         "meta.key": ["browser", "prop"],
         "meta.value": ["Firefox", "target_value"],
@@ -2897,7 +3312,9 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
         "date_range" => "all",
         "dimensions" => ["visit:browser"],
         "filters" => [
-          ["is", "event:props:browser", ["Chrome", "Safari"]],
+          ["is", "event:props:browser", ["CHROME", "sAFari"], %{"case_sensitive" => false}],
+          # Negate a previously set filter
+          ["is_not", "event:props:browser", ["Chrome"], %{"case_sensitive" => false}],
           ["is", "event:props:prop", ["target_value"]]
         ]
       })
@@ -3311,6 +3728,69 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
            ]
   end
 
+  test "visits, visit_duration and views_per_visit calculation handles invalid session data gracefully",
+       %{
+         conn: conn,
+         site: site
+       } do
+    # NOTE: At the time of this test is added, it appears it does _not_
+    # catch the regression on MacOS (ARM), regardless if Clickhouse is run
+    # natively or from a docker container. The test still does catch
+    # that regression when ran on Linux for instance (including CI).
+
+    user_id = System.unique_integer([:positive])
+
+    populate_stats(site, [
+      build(:pageview,
+        user_id: user_id,
+        pathname: "/",
+        timestamp: ~N[2021-01-01 00:00:00]
+      )
+    ])
+
+    session =
+      Plausible.IngestRepo.get_by!(Plausible.ClickhouseSessionV2,
+        site_id: site.id,
+        user_id: user_id
+      )
+
+    # The session values are manually manipulated to trigger negative values for certain metrics
+    negative1 = %{session | pageviews: 0, events: session.events + 1, sign: -1}
+    negative2 = %{session | pageviews: 0, events: session.events + 2, sign: -1}
+
+    Plausible.Session.WriteBuffer.insert([negative1, negative2])
+    Plausible.Session.WriteBuffer.flush()
+
+    conn =
+      post(conn, "/api/v2/query", %{
+        "site_id" => site.domain,
+        "date_range" => "all",
+        "metrics" => [
+          "visits",
+          "visit_duration"
+        ],
+        "dimensions" => ["visit:exit_page"]
+      })
+
+    assert json_response(conn, 200)["results"] == [
+             %{"dimensions" => ["/"], "metrics" => [0, 0]}
+           ]
+
+    conn =
+      post(conn, "/api/v2/query", %{
+        "site_id" => site.domain,
+        "date_range" => "all",
+        "metrics" => [
+          "views_per_visit"
+        ],
+        "dimensions" => []
+      })
+
+    assert json_response(conn, 200)["results"] == [
+             %{"dimensions" => [], "metrics" => [0]}
+           ]
+  end
+
   describe "using the returned query object in a new POST request" do
     test "yields the same results for a simple aggregate query", %{conn: conn, site: site} do
       Plausible.Site.changeset(site, %{timezone: "Europe/Tallinn"})
@@ -3426,6 +3906,1333 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryTest do
         post(conn, "/api/v2/query", Map.put(query, "pagination", %{"limit" => 3, "offset" => 9}))
 
       assert json_response(conn4, 200)["results"] == []
+    end
+  end
+
+  describe "scroll_depth" do
+    setup [:create_user, :create_site, :create_api_key, :use_api_key]
+
+    test "cannot query scroll depth without page filter or dimension", %{conn: conn, site: site} do
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["scroll_depth"]
+        })
+
+      assert %{"error" => error} = json_response(conn, 400)
+
+      assert error ==
+               "Metric `scroll_depth` can only be queried with event:page filters or dimensions."
+    end
+
+    test "can query scroll_depth metric with a page filter", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 40),
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:10]),
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:20], scroll_depth: 60),
+        build(:pageview, user_id: 456, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 456, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 80)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "filters" => [["is", "event:page", ["/"]]],
+          "date_range" => "all",
+          "metrics" => ["scroll_depth"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [70], "dimensions" => []}
+             ]
+    end
+
+    test "can query scroll_depth with page + custom prop filter", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 123, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 40),
+        build(:pageview,
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          user_id: 123,
+          timestamp: ~N[2021-01-01 00:00:10]
+        ),
+        build(:engagement,
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          user_id: 123,
+          timestamp: ~N[2021-01-01 00:00:20],
+          scroll_depth: 60
+        ),
+        build(:pageview, user_id: 456, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement, user_id: 456, timestamp: ~N[2021-01-01 00:00:10], scroll_depth: 80)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "filters" => [["is", "event:page", ["/"]], ["is", "event:props:author", ["john"]]],
+          "date_range" => "all",
+          "metrics" => ["scroll_depth"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [60], "dimensions" => []}
+             ]
+    end
+
+    test "scroll depth is nil when no engagement data in range", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, timestamp: ~N[2021-01-01 00:00:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "filters" => [["is", "event:page", ["/"]]],
+          "date_range" => "all",
+          "metrics" => ["visitors", "scroll_depth"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [1, nil], "dimensions" => []}
+             ]
+    end
+
+    test "scroll depth is nil when no data at all in range", %{conn: conn, site: site} do
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "filters" => [["is", "event:page", ["/"]]],
+          "date_range" => "all",
+          "metrics" => ["scroll_depth"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [nil], "dimensions" => []}
+             ]
+    end
+
+    test "scroll_depth metric in a time:day breakdown", %{conn: conn, site: site} do
+      t0 = ~N[2020-01-01 00:00:00]
+      [t1, t2, t3] = for i <- 1..3, do: NaiveDateTime.add(t0, i, :minute)
+
+      populate_stats(site, [
+        build(:pageview, user_id: 12, timestamp: t0),
+        build(:engagement, user_id: 12, timestamp: t1, scroll_depth: 20),
+        build(:pageview, user_id: 34, timestamp: t0),
+        build(:engagement, user_id: 34, timestamp: t1, scroll_depth: 17),
+        build(:pageview, user_id: 34, timestamp: t2),
+        build(:engagement, user_id: 34, timestamp: t3, scroll_depth: 60),
+        build(:pageview, user_id: 56, timestamp: NaiveDateTime.add(t0, 1, :day)),
+        build(:engagement,
+          user_id: 56,
+          timestamp: NaiveDateTime.add(t1, 1, :day),
+          scroll_depth: 20
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["scroll_depth"],
+          "date_range" => "all",
+          "dimensions" => ["time:day"],
+          "filters" => [["is", "event:page", ["/"]]]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["2020-01-01"], "metrics" => [40]},
+               %{"dimensions" => ["2020-01-02"], "metrics" => [20]}
+             ]
+    end
+
+    test "breakdown by event:page with scroll_depth metric", %{conn: conn, site: site} do
+      t0 = ~N[2020-01-01 00:00:00]
+      [t1, t2, t3] = for i <- 1..3, do: NaiveDateTime.add(t0, i, :minute)
+
+      populate_stats(site, [
+        build(:pageview, user_id: 12, pathname: "/blog", timestamp: t0),
+        build(:engagement, user_id: 12, pathname: "/blog", timestamp: t1, scroll_depth: 20),
+        build(:pageview, user_id: 12, pathname: "/another", timestamp: t1),
+        build(:engagement, user_id: 12, pathname: "/another", timestamp: t2, scroll_depth: 24),
+        build(:pageview, user_id: 34, pathname: "/blog", timestamp: t0),
+        build(:engagement, user_id: 34, pathname: "/blog", timestamp: t1, scroll_depth: 17),
+        build(:pageview, user_id: 34, pathname: "/another", timestamp: t1),
+        build(:engagement, user_id: 34, pathname: "/another", timestamp: t2, scroll_depth: 26),
+        build(:pageview, user_id: 34, pathname: "/blog", timestamp: t2),
+        build(:engagement, user_id: 34, pathname: "/blog", timestamp: t3, scroll_depth: 60),
+        build(:pageview, user_id: 56, pathname: "/blog", timestamp: t0),
+        build(:engagement, user_id: 56, pathname: "/blog", timestamp: t1, scroll_depth: 100)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["scroll_depth"],
+          "date_range" => "all",
+          "dimensions" => ["event:page"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["/blog"], "metrics" => [60]},
+               %{"dimensions" => ["/another"], "metrics" => [25]}
+             ]
+    end
+
+    test "scroll_depth metric is session-based", %{conn: conn, site: site} do
+      t0 = ~N[2020-01-01 00:00:00]
+      t1 = NaiveDateTime.add(t0, 10, :minute)
+      t2 = NaiveDateTime.add(t0, 3, :hour)
+
+      populate_stats(site, [
+        build(:pageview, user_id: 12, pathname: "/blog", timestamp: t0),
+        build(:engagement, user_id: 12, pathname: "/blog", timestamp: t0, scroll_depth: 20),
+        build(:pageview, user_id: 12, pathname: "/blog", timestamp: t1),
+        build(:engagement, user_id: 12, pathname: "/blog", timestamp: t1, scroll_depth: 40),
+        # Different session
+        build(:pageview, user_id: 12, pathname: "/blog", timestamp: t2),
+        build(:engagement, user_id: 12, pathname: "/blog", timestamp: t2, scroll_depth: 80)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["scroll_depth"],
+          "date_range" => "all",
+          "dimensions" => ["event:page"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               # avg(max(20, 40), 80) = 60
+               %{"dimensions" => ["/blog"], "metrics" => [60]}
+             ]
+    end
+
+    test "can sort by scroll_depth in event:page breakdown", %{conn: conn, site: site} do
+      t0 = ~N[2020-01-01 00:00:00]
+      [t1, t2, t3] = for i <- 1..3, do: NaiveDateTime.add(t0, i, :minute)
+
+      populate_stats(site, [
+        build(:pageview, user_id: 12, pathname: "/blog", timestamp: t0),
+        build(:engagement, user_id: 12, pathname: "/blog", timestamp: t1, scroll_depth: 20),
+        build(:pageview, user_id: 12, pathname: "/another", timestamp: t1),
+        build(:engagement, user_id: 12, pathname: "/another", timestamp: t2, scroll_depth: 24),
+        build(:pageview, user_id: 34, pathname: "/blog", timestamp: t0),
+        build(:engagement, user_id: 34, pathname: "/blog", timestamp: t1, scroll_depth: 17),
+        build(:pageview, user_id: 34, pathname: "/another", timestamp: t1),
+        build(:engagement, user_id: 34, pathname: "/another", timestamp: t2, scroll_depth: 26),
+        build(:pageview, user_id: 34, pathname: "/blog", timestamp: t2),
+        build(:engagement, user_id: 34, pathname: "/blog", timestamp: t3, scroll_depth: 60),
+        build(:pageview, user_id: 56, pathname: "/blog", timestamp: t0),
+        build(:engagement, user_id: 56, pathname: "/blog", timestamp: t1, scroll_depth: 100)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["scroll_depth"],
+          "date_range" => "all",
+          "order_by" => [["scroll_depth", "asc"]],
+          "dimensions" => ["event:page"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["/another"], "metrics" => [25]},
+               %{"dimensions" => ["/blog"], "metrics" => [60]}
+             ]
+    end
+
+    test "breakdown by event:page + visit:source with scroll_depth metric", %{
+      conn: conn,
+      site: site
+    } do
+      populate_stats(site, [
+        build(:pageview,
+          referrer_source: "Google",
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00]
+        ),
+        build(:engagement,
+          referrer_source: "Google",
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00] |> NaiveDateTime.add(1, :minute),
+          scroll_depth: 20
+        ),
+        build(:pageview,
+          referrer_source: "Google",
+          user_id: 34,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00]
+        ),
+        build(:engagement,
+          referrer_source: "Google",
+          user_id: 34,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00] |> NaiveDateTime.add(1, :minute),
+          scroll_depth: 17
+        ),
+        build(:pageview,
+          referrer_source: "Google",
+          user_id: 34,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00] |> NaiveDateTime.add(2, :minute)
+        ),
+        build(:engagement,
+          referrer_source: "Google",
+          user_id: 34,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00] |> NaiveDateTime.add(3, :minute),
+          scroll_depth: 60
+        ),
+        build(:pageview,
+          referrer_source: "Twitter",
+          user_id: 56,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00]
+        ),
+        build(:engagement,
+          referrer_source: "Twitter",
+          user_id: 56,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:00:00] |> NaiveDateTime.add(1, :minute),
+          scroll_depth: 20
+        ),
+        build(:pageview,
+          referrer_source: "Twitter",
+          user_id: 56,
+          pathname: "/another",
+          timestamp: ~N[2020-01-01 00:00:00] |> NaiveDateTime.add(1, :minute)
+        ),
+        build(:engagement,
+          referrer_source: "Twitter",
+          user_id: 56,
+          pathname: "/another",
+          timestamp: ~N[2020-01-01 00:00:00] |> NaiveDateTime.add(2, :minute),
+          scroll_depth: 24
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["scroll_depth"],
+          "order_by" => [["scroll_depth", "asc"]],
+          "date_range" => "all",
+          "dimensions" => ["event:page", "visit:source"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["/blog", "Twitter"], "metrics" => [20]},
+               %{"dimensions" => ["/another", "Twitter"], "metrics" => [24]},
+               %{"dimensions" => ["/blog", "Google"], "metrics" => [40]}
+             ]
+    end
+
+    test "breakdown by event:page + time:day with scroll_depth metric", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, user_id: 12, pathname: "/blog", timestamp: ~N[2020-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:01:00],
+          scroll_depth: 20
+        ),
+        build(:pageview, user_id: 12, pathname: "/another", timestamp: ~N[2020-01-01 00:01:00]),
+        build(:engagement,
+          user_id: 12,
+          pathname: "/another",
+          timestamp: ~N[2020-01-01 00:02:00],
+          scroll_depth: 24
+        ),
+        build(:pageview, user_id: 34, pathname: "/blog", timestamp: ~N[2020-01-01 00:00:00]),
+        build(:engagement,
+          user_id: 34,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:01:00],
+          scroll_depth: 17
+        ),
+        build(:pageview, user_id: 34, pathname: "/another", timestamp: ~N[2020-01-01 00:01:00]),
+        build(:engagement,
+          user_id: 34,
+          pathname: "/another",
+          timestamp: ~N[2020-01-01 00:02:00],
+          scroll_depth: 26
+        ),
+        build(:pageview, user_id: 34, pathname: "/blog", timestamp: ~N[2020-01-01 00:02:00]),
+        build(:engagement,
+          user_id: 34,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-01 00:03:00],
+          scroll_depth: 60
+        ),
+        build(:pageview, user_id: 56, pathname: "/blog", timestamp: ~N[2020-01-02 00:00:00]),
+        build(:engagement,
+          user_id: 56,
+          pathname: "/blog",
+          timestamp: ~N[2020-01-02 00:01:00],
+          scroll_depth: 20
+        ),
+        build(:pageview, user_id: 56, pathname: "/another", timestamp: ~N[2020-01-02 00:01:00]),
+        build(:engagement,
+          user_id: 56,
+          pathname: "/another",
+          timestamp: ~N[2020-01-02 00:02:00],
+          scroll_depth: 24
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["scroll_depth"],
+          "date_range" => "all",
+          "dimensions" => ["event:page", "time:day"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["/blog", "2020-01-01"], "metrics" => [40]},
+               %{"dimensions" => ["/another", "2020-01-01"], "metrics" => [25]},
+               %{"dimensions" => ["/another", "2020-01-02"], "metrics" => [24]},
+               %{"dimensions" => ["/blog", "2020-01-02"], "metrics" => [20]}
+             ]
+    end
+
+    test "breakdown by a custom prop with a page filter", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, user_id: 123, timestamp: ~N[2021-01-01 00:00:00], pathname: "/blog"),
+        build(:engagement,
+          user_id: 123,
+          timestamp: ~N[2021-01-01 00:01:00],
+          pathname: "/blog",
+          scroll_depth: 91
+        ),
+        build(:pageview,
+          user_id: 123,
+          timestamp: ~N[2021-01-01 00:02:00],
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          pathname: "/blog/john-post"
+        ),
+        build(:engagement,
+          user_id: 123,
+          timestamp: ~N[2021-01-01 00:03:00],
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          pathname: "/blog/john-post",
+          scroll_depth: 40
+        ),
+        build(:pageview,
+          user_id: 123,
+          timestamp: ~N[2021-01-01 00:02:00],
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          pathname: "/another-blog/john-post"
+        ),
+        build(:engagement,
+          user_id: 123,
+          timestamp: ~N[2021-01-01 00:03:00],
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          pathname: "/another-blog/john-post",
+          scroll_depth: 90
+        ),
+        build(:pageview,
+          user_id: 456,
+          timestamp: ~N[2021-01-01 00:02:00],
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          pathname: "/blog/john-post"
+        ),
+        build(:engagement,
+          user_id: 456,
+          timestamp: ~N[2021-01-01 00:03:00],
+          "meta.key": ["author"],
+          "meta.value": ["john"],
+          pathname: "/blog/john-post",
+          scroll_depth: 46
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["scroll_depth"],
+          "order_by" => [["scroll_depth", "desc"]],
+          "date_range" => "all",
+          "filters" => [["matches", "event:page", ["/blog.*"]]],
+          "dimensions" => ["event:props:author"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["(none)"], "metrics" => [91]},
+               %{"dimensions" => ["john"], "metrics" => [43]}
+             ]
+    end
+  end
+
+  test "can filter by utm_medium case insensitively", %{conn: conn, site: site} do
+    populate_stats(site, [
+      build(:pageview,
+        utm_medium: "Social",
+        user_id: @user_id,
+        timestamp: ~N[2021-01-01 00:00:00]
+      ),
+      build(:pageview,
+        utm_medium: "SOCIAL",
+        user_id: @user_id,
+        timestamp: ~N[2021-01-01 00:25:00]
+      ),
+      build(:pageview, timestamp: ~N[2021-01-01 00:00:00])
+    ])
+
+    conn =
+      post(conn, "/api/v2/query", %{
+        "site_id" => site.domain,
+        "date_range" => "all",
+        "metrics" => ["pageviews", "visitors", "bounce_rate", "visit_duration"],
+        "filters" => [["is", "visit:utm_medium", ["social"], %{"case_sensitive" => false}]]
+      })
+
+    assert json_response(conn, 200)["results"] == [
+             %{"metrics" => [2, 1, 0, 1500], "dimensions" => []}
+           ]
+  end
+
+  describe "revenue metrics" do
+    @describetag :ee_only
+
+    setup %{user: user} do
+      subscribe_to_enterprise_plan(user,
+        features: [Plausible.Billing.Feature.StatsAPI, Plausible.Billing.Feature.RevenueGoals]
+      )
+
+      :ok
+    end
+
+    test "not requested leads to no metric_warnings", %{conn: conn, site: site} do
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["pageviews"]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"dimensions" => [], "metrics" => [0]}]
+      assert "metric_warnings" not in json_response(conn, 200)["meta"]
+    end
+
+    test "no revenue goals configured", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Signup")
+
+      populate_stats(site, [
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["average_revenue", "total_revenue"],
+          "dimensions" => ["event:goal"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => ["Signup"], "metrics" => [nil, nil]}
+             ]
+
+      assert json_response(conn, 200)["meta"]["metric_warnings"] == %{
+               "average_revenue" => %{
+                 "code" => "no_revenue_goals_matching",
+                 "warning" => "Revenue metrics are null as there are no matching revenue goals."
+               },
+               "total_revenue" => %{
+                 "code" => "no_revenue_goals_matching",
+                 "warning" => "Revenue metrics are null as there are no matching revenue goals."
+               }
+             }
+    end
+
+    test "not filtering or grouping by goals leads to warnings", %{conn: conn, site: site} do
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["average_revenue", "total_revenue"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [nil, nil]}
+             ]
+
+      assert json_response(conn, 200)["meta"]["metric_warnings"] == %{
+               "average_revenue" => %{
+                 "code" => "no_revenue_goals_matching",
+                 "warning" => "Revenue metrics are null as there are no matching revenue goals."
+               },
+               "total_revenue" => %{
+                 "code" => "no_revenue_goals_matching",
+                 "warning" => "Revenue metrics are null as there are no matching revenue goals."
+               }
+             }
+    end
+
+    test "filtering by revenue goals with same currency", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Purchase", currency: "USD")
+      insert(:goal, site: site, event_name: "Payment", currency: "USD")
+      insert(:goal, site: site, event_name: "Subscription", currency: "EUR")
+      insert(:goal, site: site, event_name: "Signup")
+
+      populate_stats(site, [
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("40.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("60.6"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Subscription",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100"),
+          revenue_reporting_currency: "EUR"
+        ),
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["events", "average_revenue", "total_revenue"],
+          "filters" => [
+            ["is", "event:goal", ["Signup", "Purchase", "Payment"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{
+                 "dimensions" => [],
+                 "metrics" => [
+                   4,
+                   %{
+                     "currency" => "USD",
+                     "long" => "$67.07",
+                     "short" => "$67.1",
+                     "value" => 67.066
+                   },
+                   %{
+                     "currency" => "USD",
+                     "long" => "$201.20",
+                     "short" => "$201.2",
+                     "value" => 201.2
+                   }
+                 ]
+               }
+             ]
+
+      assert "metric_warnings" not in json_response(conn, 200)["meta"]
+    end
+
+    test "filtering by revenue goals with different currencies", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Purchase", currency: "USD")
+      insert(:goal, site: site, event_name: "Payment", currency: "USD")
+      insert(:goal, site: site, event_name: "Subscription", currency: "EUR")
+      insert(:goal, site: site, event_name: "Signup")
+
+      populate_stats(site, [
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("40.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("60.6"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Subscription",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100"),
+          revenue_reporting_currency: "EUR"
+        ),
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["average_revenue", "total_revenue"],
+          "filters" => [
+            ["is", "event:goal", ["Subscription", "Payment"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{
+                 "dimensions" => [],
+                 "metrics" => [nil, nil]
+               }
+             ]
+
+      assert json_response(conn, 200)["meta"]["metric_warnings"] == %{
+               "average_revenue" => %{
+                 "code" => "no_single_revenue_currency",
+                 "warning" =>
+                   "Revenue metrics are null as there are multiple currencies for the selected event:goals."
+               },
+               "total_revenue" => %{
+                 "code" => "no_single_revenue_currency",
+                 "warning" =>
+                   "Revenue metrics are null as there are multiple currencies for the selected event:goals."
+               }
+             }
+    end
+
+    test "breakdown by revenue goals", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Purchase", currency: "USD")
+      insert(:goal, site: site, event_name: "Payment", currency: "USD")
+      insert(:goal, site: site, event_name: "Subscription", currency: "EUR")
+      insert(:goal, site: site, event_name: "Signup")
+
+      populate_stats(site, [
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("40.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("60.6"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Subscription",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100"),
+          revenue_reporting_currency: "EUR"
+        ),
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["average_revenue", "total_revenue"],
+          "dimensions" => ["event:goal"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{
+                 "dimensions" => ["Purchase"],
+                 "metrics" => [
+                   %{
+                     "currency" => "USD",
+                     "long" => "$100.30",
+                     "short" => "$100.3",
+                     "value" => 100.3
+                   },
+                   %{
+                     "currency" => "USD",
+                     "long" => "$100.30",
+                     "short" => "$100.3",
+                     "value" => 100.3
+                   }
+                 ]
+               },
+               %{
+                 "dimensions" => ["Subscription"],
+                 "metrics" => [
+                   %{
+                     "currency" => "EUR",
+                     "long" => "€100.00",
+                     "short" => "€100.0",
+                     "value" => 100.0
+                   },
+                   %{
+                     "currency" => "EUR",
+                     "long" => "€100.00",
+                     "short" => "€100.0",
+                     "value" => 100.0
+                   }
+                 ]
+               },
+               %{
+                 "dimensions" => ["Payment"],
+                 "metrics" => [
+                   %{
+                     "currency" => "USD",
+                     "long" => "$50.45",
+                     "short" => "$50.4",
+                     "value" => 50.45
+                   },
+                   %{
+                     "currency" => "USD",
+                     "long" => "$100.90",
+                     "short" => "$100.9",
+                     "value" => 100.9
+                   }
+                 ]
+               },
+               %{"dimensions" => ["Signup"], "metrics" => [nil, nil]}
+             ]
+
+      assert "metric_warnings" not in json_response(conn, 200)["meta"]
+    end
+
+    test "breakdown by revenue goals + filtering", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Purchase", currency: "USD")
+      insert(:goal, site: site, event_name: "Payment", currency: "USD")
+      insert(:goal, site: site, event_name: "Subscription", currency: "EUR")
+      insert(:goal, site: site, event_name: "Signup")
+
+      populate_stats(site, [
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("40.3"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Payment",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("60.6"),
+          revenue_reporting_currency: "USD"
+        ),
+        build(:event,
+          name: "Subscription",
+          timestamp: ~N[2021-01-01 00:00:00],
+          revenue_reporting_amount: Decimal.new("100"),
+          revenue_reporting_currency: "EUR"
+        ),
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["average_revenue", "total_revenue"],
+          "filters" => [["is", "event:goal", ["Signup", "Purchase"]]],
+          "dimensions" => ["event:goal"]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{
+                 "dimensions" => ["Purchase"],
+                 "metrics" => [
+                   %{
+                     "currency" => "USD",
+                     "long" => "$100.30",
+                     "short" => "$100.3",
+                     "value" => 100.3
+                   },
+                   %{
+                     "currency" => "USD",
+                     "long" => "$100.30",
+                     "short" => "$100.3",
+                     "value" => 100.3
+                   }
+                 ]
+               },
+               %{"dimensions" => ["Signup"], "metrics" => [nil, nil]}
+             ]
+
+      assert "metric_warnings" not in json_response(conn, 200)["meta"]
+    end
+  end
+
+  describe "behavioral (has_done/has_not_done) filters" do
+    test "has_done does counting by sessions", %{conn: conn, site: site} do
+      populate_stats(site, [
+        # Session 1
+        build(:event, name: "Conversion", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:01:00]),
+        # Session 2
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-02 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-02 00:01:00]),
+        # Session 3
+        build(:event, name: "Conversion", user_id: 1, timestamp: ~N[2021-01-03 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-03 00:01:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-03 00:02:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-03 00:03:00]),
+        # Session 4
+        build(:event, name: "Conversion", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:01:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:02:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:03:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:04:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "visits", "events", "pageviews"],
+          "date_range" => "all",
+          "filters" => [["has_done", ["is", "event:name", ["Conversion"]]]]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [2, 3, 11, 8]}
+             ]
+    end
+
+    test "has_done returns all events by users who match condition if no further filters are provided",
+         %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "AddToCart", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Purchase", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Purchase", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 3, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 4, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Purchase", user_id: 5, timestamp: ~N[2021-01-01 00:00:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "events", "pageviews"],
+          "date_range" => "all",
+          "filters" => [["has_done", ["is", "event:name", ["Purchase"]]]]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [3, 6, 2]}
+             ]
+    end
+
+    test "has_done event:page filter", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:event,
+          name: "pageview",
+          user_id: 1,
+          pathname: "/blog/post/1",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "pageview",
+          user_id: 1,
+          pathname: "/",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "pageview",
+          user_id: 2,
+          pathname: "/",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "pageview",
+          user_id: 3,
+          pathname: "/blog/post/1",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "pageviews"],
+          "date_range" => "all",
+          "filters" => [["has_done", ["contains", "event:page", ["/blog/"]]]]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [2, 3]}
+             ]
+    end
+
+    test "has_not_done event:page filter", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:event,
+          name: "pageview",
+          user_id: 1,
+          pathname: "/blog/post/1",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "pageview",
+          user_id: 1,
+          pathname: "/",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "pageview",
+          user_id: 2,
+          pathname: "/",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "pageview",
+          user_id: 3,
+          pathname: "/blog/post/1",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "pageviews"],
+          "date_range" => "all",
+          "filters" => [["has_not_done", ["contains", "event:page", ["/blog/"]]]]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [1, 1]}
+             ]
+    end
+
+    test "has_done with complex event:props and event:name filters", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:event, name: "Purchase", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Purchase", user_id: 1, timestamp: ~N[2021-01-01 00:10:00]),
+        build(:event, name: "Purchase", user_id: 1, timestamp: ~N[2021-01-01 00:20:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Purchase", user_id: 2, timestamp: ~N[2021-01-01 00:10:00]),
+        build(:event,
+          name: "Signup",
+          user_id: 3,
+          "meta.key": ["paid"],
+          "meta.value": ["true"],
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event, name: "pageview", user_id: 3, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event,
+          name: "Signup",
+          user_id: 4,
+          "meta.key": ["paid"],
+          "meta.value": ["true"],
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event, name: "pageview", user_id: 4, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event,
+          name: "Signup",
+          user_id: 5,
+          "meta.key": ["paid"],
+          "meta.value": ["false"],
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event, name: "pageview", user_id: 5, timestamp: ~N[2021-01-01 00:00:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "pageviews"],
+          "date_range" => "all",
+          "filters" => [
+            [
+              "has_done",
+              [
+                "or",
+                [
+                  ["is", "event:name", ["Purchase"]],
+                  [
+                    "and",
+                    [
+                      ["is", "event:name", ["Signup"]],
+                      ["is", "event:props:paid", ["true"]]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [4, 3]}
+             ]
+    end
+
+    test "has_done event:goal filter", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Conversion")
+
+      populate_stats(site, [
+        build(:event, name: "Conversion", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Conversion", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Conversion", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Conversion", user_id: 3, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 4, timestamp: ~N[2021-01-01 00:00:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "pageviews"],
+          "date_range" => "all",
+          "filters" => [
+            ["has_done", ["is", "event:goal", ["Conversion"]]],
+            ["is", "event:name", ["pageview"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [2, 4]}
+             ]
+    end
+
+    test "has_not_done event:goal filter", %{conn: conn, site: site} do
+      insert(:goal, site: site, event_name: "Conversion")
+
+      populate_stats(site, [
+        build(:event, name: "Conversion", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Conversion", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 1, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Conversion", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 2, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "Conversion", user_id: 3, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:event, name: "pageview", user_id: 4, timestamp: ~N[2021-01-01 00:00:00])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "pageviews"],
+          "date_range" => "all",
+          "filters" => [
+            ["has_not_done", ["is", "event:goal", ["Conversion"]]],
+            ["is", "event:name", ["pageview"]]
+          ]
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [1, 1]}
+             ]
+    end
+
+    test "visit filters are not allowed with has_done/has_not_done filters", %{
+      conn: conn,
+      site: site
+    } do
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors"],
+          "date_range" => "all",
+          "dimensions" => ["visit:browser"],
+          "filters" => [
+            ["has_done", ["is", "visit:browser", ["Chrome"]]]
+          ]
+        })
+
+      assert %{"error" => error} = json_response(conn, 400)
+
+      assert error =~
+               "Invalid filters. Behavioral filters (has_done, has_not_done) can only be used with event dimension filters."
+    end
+  end
+
+  describe "segment filters" do
+    setup [:create_user, :create_site, :create_api_key, :use_api_key]
+
+    test "site segments of other sites don't resolve", %{
+      conn: conn,
+      site: site
+    } do
+      other_site = new_site()
+      other_user = add_guest(other_site, role: :editor)
+
+      segment =
+        insert(:segment,
+          name: "Segment of another site",
+          type: :site,
+          owner: other_user,
+          site: other_site,
+          segment_data: %{
+            "filters" => [["is", "event:page", ["/blog"]]]
+          }
+        )
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "filters" => [["is", "segment", [segment.id]]],
+          "date_range" => "all",
+          "metrics" => ["events"]
+        })
+
+      assert json_response(conn, 400) == %{
+               "error" => "Invalid filters. Some segments don't exist or aren't accessible."
+             }
+    end
+
+    test ":has_not_done filter resolves in /api/v2/query endpoint when it is part of a segment",
+         %{
+           conn: conn,
+           site: site
+         } do
+      other_user = add_guest(site, role: :editor)
+
+      segment =
+        insert(:segment,
+          type: :site,
+          owner: other_user,
+          site: site,
+          name: "Signups",
+          segment_data: %{
+            "filters" => [["has_not_done", ["is", "event:goal", ["Signup"]]]]
+          }
+        )
+
+      insert(:goal, %{site: site, event_name: "Signup"})
+
+      populate_stats(site, [
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Signup",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Signup",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "AnyOtherEvent",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "filters" => [["is", "segment", [segment.id]]],
+          "date_range" => "all",
+          "metrics" => ["events"]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"dimensions" => [], "metrics" => [1]}]
+
+      # response shows what filters the segment was resolved to
+      assert json_response(conn, 200)["query"]["filters"] == [
+               ["has_not_done", ["is", "event:goal", ["Signup"]]]
+             ]
+    end
+
+    test "even personal segments of other users of the same site resolve to filters, with segments expanded in response",
+         %{
+           conn: conn,
+           site: site
+         } do
+      other_user = add_guest(site, role: :editor)
+
+      segment =
+        insert(:segment,
+          type: :personal,
+          owner: other_user,
+          site: site,
+          name: "Signups",
+          segment_data: %{
+            "filters" => [["is", "event:goal", ["Signup"]]]
+          }
+        )
+
+      insert(:goal, %{site: site, event_name: "Signup"})
+
+      populate_stats(site, [
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Signup",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Signup",
+          user_id: @user_id,
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "AnyOtherEvent",
+          timestamp: ~N[2021-01-01 00:00:00]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "filters" => [["is", "segment", [segment.id]]],
+          "date_range" => "all",
+          "metrics" => ["events"]
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"dimensions" => [], "metrics" => [3]}]
+
+      # response shows what filters the segment was resolved to
+      assert json_response(conn, 200)["query"]["filters"] == [
+               ["is", "event:goal", ["Signup"]]
+             ]
     end
   end
 end

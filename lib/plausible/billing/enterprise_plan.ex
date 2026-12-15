@@ -5,7 +5,7 @@ defmodule Plausible.Billing.EnterprisePlan do
   @type t() :: %__MODULE__{}
 
   @required_fields [
-    :user_id,
+    :team_id,
     :paddle_plan_id,
     :billing_interval,
     :monthly_pageview_limit,
@@ -15,29 +15,29 @@ defmodule Plausible.Billing.EnterprisePlan do
     :team_member_limit
   ]
 
-  @optional_fields [
-    :team_id
-  ]
-
   schema "enterprise_plans" do
     field :paddle_plan_id, :string
     field :billing_interval, Ecto.Enum, values: [:monthly, :yearly]
     field :monthly_pageview_limit, :integer
     field :site_limit, :integer
     field :team_member_limit, Plausible.Billing.Ecto.Limit
-    field :features, Plausible.Billing.Ecto.FeatureList, default: []
+    field :features, {:array, Plausible.Billing.Ecto.Feature}, default: []
     field :hourly_api_request_limit, :integer
+    field :managed_proxy_price_modifier, :boolean, default: false, virtual: true
 
-    belongs_to :user, Plausible.Auth.User
     belongs_to :team, Plausible.Teams.Team
 
     timestamps()
   end
 
+  @max round(:math.pow(2, 31))
+
   def changeset(model, attrs \\ %{}) do
     model
-    |> cast(attrs, @required_fields ++ @optional_fields)
+    |> cast(attrs, @required_fields)
+    |> validate_number(:monthly_pageview_limit, less_than: @max)
+    |> validate_number(:site_limit, less_than: @max)
+    |> validate_number(:hourly_api_request_limit, less_than: @max)
     |> validate_required(@required_fields)
-    |> unique_constraint(:user_id)
   end
 end

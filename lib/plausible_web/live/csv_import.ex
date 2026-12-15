@@ -11,7 +11,7 @@ defmodule PlausibleWeb.Live.CSVImport do
 
   # :not_mounted_at_router ensures we have already done auth checks in the controller
   # if this liveview becomes available from the router, please make sure
-  # to check that current_user_role is allowed to make site imports
+  # to check that site_role is allowed to make site imports
   @impl true
   def mount(:not_mounted_at_router, session, socket) do
     %{"site_id" => site_id, "storage" => storage} = session
@@ -87,7 +87,7 @@ defmodule PlausibleWeb.Live.CSVImport do
           original={@original_date_range}
         />
         <p :for={error <- upload_errors(@uploads.import)} class="text-red-400">
-          <%= error_to_string(error) %>
+          {error_to_string(error)}
         </p>
       </form>
     </div>
@@ -98,10 +98,10 @@ defmodule PlausibleWeb.Live.CSVImport do
     ~H"""
     <label
       phx-drop-target={@upload.ref}
-      class="block border-2 dark:border-gray-600 rounded-md p-4 hover:bg-gray-50 dark:hover:bg-gray-900 hover:border-indigo-500 dark:hover:border-indigo-600 transition cursor-pointer"
+      class="block border border-gray-300 dark:border-gray-750 dark:bg-gray-750 rounded-md p-4 transition cursor-pointer"
     >
-      <div class="hidden md:flex items-center text-gray-500 dark:text-gray-500">
-        <Heroicons.document_plus class="w-5 h-5 transition" />
+      <div class="hidden md:flex items-center text-gray-500 dark:text-gray-400">
+        <Heroicons.document_plus class="size-5 transition" />
         <span class="ml-1.5 text-sm">
           (or drag-and-drop your unzipped CSVs here)
         </span>
@@ -151,8 +151,8 @@ defmodule PlausibleWeb.Live.CSVImport do
   defp dates(assigns) do
     ~H"""
     <span class="whitespace-nowrap">
-      <span class="font-medium"><%= @range.first %></span>
-      to <span class="font-medium"><%= @range.last %></span>
+      <span class="font-medium">{@range.first}</span>
+      to <span class="font-medium">{@range.last}</span>
     </span>
     """
   end
@@ -182,15 +182,15 @@ defmodule PlausibleWeb.Live.CSVImport do
           if(@status == :error, do: "text-red-600 dark:text-red-700")
         ]}>
           <%= if @upload do %>
-            <%= @upload.client_name %>
+            {@upload.client_name}
           <% else %>
-            <%= @table %>_YYYYMMDD_YYYYMMDD.csv
+            {@table}_YYYYMMDD_YYYYMMDD.csv
           <% end %>
         </span>
       </div>
 
       <p :for={error <- @errors} class="ml-6 text-sm text-red-600 dark:text-red-700">
-        <%= error_to_string(error) %>
+        {error_to_string(error)}
       </p>
     </li>
     """
@@ -222,9 +222,9 @@ defmodule PlausibleWeb.Live.CSVImport do
       )
 
     redirect_to =
-      Routes.site_path(socket, :settings_imports_exports, URI.encode_www_form(site.domain))
+      Routes.site_path(socket, :settings_imports_exports, site.domain)
 
-    {:noreply, redirect(socket, external: redirect_to)}
+    {:noreply, redirect(socket, to: redirect_to)}
   end
 
   @impl true
@@ -311,7 +311,7 @@ defmodule PlausibleWeb.Live.CSVImport do
           native_stats_start_date: native_stats_start_date
         } = socket.assigns
 
-        cutoff_date = native_stats_start_date || Timex.today(site.timezone)
+        cutoff_date = native_stats_start_date || Plausible.Times.today(site.timezone)
 
         case Imported.clamp_dates(occupied_ranges, cutoff_date, start_date, end_date) do
           {:ok, start_date, end_date} -> Date.range(start_date, end_date)

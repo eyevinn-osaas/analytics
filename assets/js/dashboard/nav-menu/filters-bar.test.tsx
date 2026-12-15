@@ -1,32 +1,18 @@
-/** @format */
-
 import React from 'react'
 import { render, screen } from '../../../test-utils'
 import userEvent from '@testing-library/user-event'
 import { TestContextProviders } from '../../../test-utils/app-context-providers'
 import { FiltersBar, handleVisibility } from './filters-bar'
 import { getRouterBasepath } from '../router'
-import { stringifySearch } from '../util/url'
+import { stringifySearch } from '../util/url-search-params'
+import { mockAnimationsApi, mockResizeObserver } from 'jsdom-testing-mocks'
+
+mockAnimationsApi()
+const resizeObserver = mockResizeObserver()
 
 const domain = 'dummy.site'
 
-beforeAll(() => {
-  const mockResizeObserver = jest.fn(
-    (handleEntries) =>
-      ({
-        observe: jest
-          .fn()
-          .mockImplementation((entry) =>
-            handleEntries([entry], null as unknown as ResizeObserver)
-          ),
-        unobserve: jest.fn(),
-        disconnect: jest.fn()
-      }) as unknown as ResizeObserver
-  )
-  global.ResizeObserver = mockResizeObserver
-})
-
-test('user can see expected filters and clear them one by one or all together', async () => {
+test('user can see expected filters and clear them one by one or all together on small screens', async () => {
   const searchRecord = {
     filters: [
       ['is', 'country', ['DE']],
@@ -37,33 +23,60 @@ test('user can see expected filters and clear them one by one or all together', 
   }
   const startUrl = `${getRouterBasepath({ domain, shared: false })}${stringifySearch(searchRecord)}`
 
-  render(<FiltersBar />, {
-    wrapper: (props) => (
-      <TestContextProviders
-        routerProps={{ initialEntries: [startUrl] }}
-        siteOptions={{ domain }}
-        {...props}
-      />
-    )
-  })
+  render(
+    <FiltersBar
+      accessors={{
+        topBar: jest.fn(
+          () =>
+            ({
+              getBoundingClientRect: jest.fn().mockReturnValue(600)
+            }) as unknown as HTMLElement
+        ),
+        leftSection: jest.fn(
+          () =>
+            ({
+              getBoundingClientRect: jest.fn().mockReturnValue(200)
+            }) as unknown as HTMLElement
+        ),
+        rightSection: jest.fn(
+          () =>
+            ({
+              getBoundingClientRect: jest.fn().mockReturnValue(300)
+            }) as unknown as HTMLElement
+        )
+      }}
+    />,
+    {
+      wrapper: (props) => (
+        <TestContextProviders
+          routerProps={{ initialEntries: [startUrl] }}
+          siteOptions={{ domain }}
+          {...props}
+        />
+      )
+    }
+  )
+
+  // needed to initiate the layout calculation effect of the component
+  resizeObserver.resize()
 
   const queryFilterPills = () =>
     screen.queryAllByRole('link', { hidden: false, name: /.* is .*/i })
 
-  // all filters appear in See more menu
+  // all filters appear in See more menu (see the mock widths in props)
   expect(queryFilterPills().map((m) => m.textContent)).toEqual([])
 
   await userEvent.click(
     screen.getByRole('button', {
       hidden: false,
-      name: 'Show rest of the filters'
+      name: 'See 3 more filters and actions'
     })
   )
 
   expect(queryFilterPills().map((m) => m.textContent)).toEqual([
-    'Country is Germany ',
-    'Goal is Subscribed to Newsletter ',
-    'Page is /docs or /blog '
+    'Country is Germany',
+    'Goal is Subscribed to Newsletter',
+    'Page is /docs or /blog'
   ])
 
   await userEvent.click(
@@ -74,12 +87,15 @@ test('user can see expected filters and clear them one by one or all together', 
   )
 
   expect(queryFilterPills().map((m) => m.textContent)).toEqual([
-    'Goal is Subscribed to Newsletter ',
-    'Page is /docs or /blog '
+    'Goal is Subscribed to Newsletter',
+    'Page is /docs or /blog'
   ])
 
   await userEvent.click(
-    screen.getByRole('link', { hidden: false, name: 'Clear all filters' })
+    screen.getByRole('link', {
+      hidden: false,
+      name: 'Clear all filters'
+    })
   )
 
   expect(queryFilterPills().map((m) => m.textContent)).toEqual([])
@@ -90,12 +106,11 @@ describe(`${handleVisibility.name}`, () => {
     const setVisibility = jest.fn()
     const input = {
       setVisibility,
-      topBarWidth: 1000,
-      actionsWidth: 100,
-      seeMorePresent: false,
-      seeMoreWidth: 50,
+      leftoverWidth: 1000,
+      seeMoreWidth: 100,
       pillWidths: [200, 200, 200, 200],
-      pillGap: 25
+      pillGap: 25,
+      mustShowSeeMoreMenu: true
     }
     handleVisibility(input)
     expect(setVisibility).toHaveBeenCalledTimes(1)
@@ -105,9 +120,7 @@ describe(`${handleVisibility.name}`, () => {
     })
 
     handleVisibility({
-      ...input,
-      seeMorePresent: true,
-      actionsWidth: input.actionsWidth + input.seeMoreWidth
+      ...input
     })
     expect(setVisibility).toHaveBeenCalledTimes(2)
     expect(setVisibility).toHaveBeenLastCalledWith({
@@ -115,7 +128,7 @@ describe(`${handleVisibility.name}`, () => {
       visibleCount: 4
     })
 
-    handleVisibility({ ...input, topBarWidth: 999 })
+    handleVisibility({ ...input, leftoverWidth: 999 })
     expect(setVisibility).toHaveBeenCalledTimes(3)
     expect(setVisibility).toHaveBeenLastCalledWith({
       width: 675,
@@ -123,16 +136,33 @@ describe(`${handleVisibility.name}`, () => {
     })
   })
 
-  it('can shrink to 0 width', () => {
+  it('handles 1 filter correctly', () => {
     const setVisibility = jest.fn()
     const input = {
       setVisibility,
-      topBarWidth: 300,
-      actionsWidth: 100,
-      seeMorePresent: true,
+      leftoverWidth: 300,
       seeMoreWidth: 50,
       pillWidths: [250],
-      pillGap: 25
+      pillGap: 25,
+      mustShowSeeMoreMenu: false
+    }
+    handleVisibility(input)
+    expect(setVisibility).toHaveBeenCalledTimes(1)
+    expect(setVisibility).toHaveBeenLastCalledWith({
+      width: 275,
+      visibleCount: 1
+    })
+  })
+
+  it('handles 2 filters correctly, shrinking to 0 width', () => {
+    const setVisibility = jest.fn()
+    const input = {
+      setVisibility,
+      leftoverWidth: 300,
+      seeMoreWidth: 50,
+      pillWidths: [250, 200],
+      pillGap: 25,
+      mustShowSeeMoreMenu: true
     }
     handleVisibility(input)
     expect(setVisibility).toHaveBeenCalledTimes(1)

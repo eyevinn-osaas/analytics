@@ -9,6 +9,7 @@ defmodule Plausible.HelpScout do
   alias Plausible.Billing.Subscription
   alias Plausible.HelpScout.Vault
   alias Plausible.Repo
+  alias Plausible.Teams
 
   alias PlausibleWeb.Router.Helpers, as: Routes
 
@@ -78,28 +79,88 @@ defmodule Plausible.HelpScout do
     end
   end
 
-  @spec get_details_for_emails([String.t()], String.t()) :: {:ok, map()} | {:error, any()}
-  def get_details_for_emails(emails, customer_id) do
+  @spec get_details_for_emails([String.t()], String.t(), String.t() | nil) ::
+          {:ok, map()} | {:error, any()}
+  def get_details_for_emails(emails, customer_id, team_identifier \\ nil) do
     with {:ok, user} <- get_user(emails) do
       set_mapping(customer_id, user.email)
-      user = Plausible.Users.with_subscription(user.id)
-      plan = Billing.Plans.get_subscription_plan(user.subscription)
 
-      {:ok,
-       %{
-         email: user.email,
-         notes: user.notes,
-         status_label: status_label(user),
-         status_link:
-           Routes.kaffy_resource_url(PlausibleWeb.Endpoint, :show, :auth, :user, user.id),
-         plan_label: plan_label(user.subscription, plan),
-         plan_link: plan_link(user.subscription),
-         sites_count: Plausible.Sites.owned_sites_count(user),
-         sites_link:
-           Routes.kaffy_resource_url(PlausibleWeb.Endpoint, :index, :sites, :site,
-             search: user.email
-           )
-       }}
+      teams = Teams.Users.owned_teams(user)
+
+      teams =
+        if team_identifier do
+          Enum.filter(teams, &(&1.identifier == team_identifier))
+        else
+          teams
+        end
+
+      if length(teams) > 1 do
+        teams =
+          teams
+          |> Enum.map(fn team ->
+            %{
+              name: Teams.name(team),
+              identifier: team.identifier,
+              sites_count: Teams.owned_sites_count(team)
+            }
+          end)
+
+        user_link =
+          Routes.customer_support_user_url(
+            PlausibleWeb.Endpoint,
+            :show,
+            user.id
+          )
+
+        {:ok,
+         %{
+           multiple_teams?: true,
+           email: user.email,
+           notes: notes(user, nil),
+           teams: teams,
+           user_link: user_link
+         }}
+      else
+        team = List.first(teams)
+
+        {subscription, plan} =
+          if team do
+            team = Teams.with_subscription(team)
+            plan = Billing.Plans.get_subscription_plan(team.subscription)
+            {team.subscription, plan}
+          else
+            {nil, nil}
+          end
+
+        status_link =
+          if team do
+            Routes.customer_support_team_url(
+              PlausibleWeb.Endpoint,
+              :show,
+              team.id
+            )
+          else
+            Routes.customer_support_user_url(
+              PlausibleWeb.Endpoint,
+              :show,
+              user.id
+            )
+          end
+
+        {:ok,
+         %{
+           multiple_teams?: false,
+           team_setup?: Plausible.Teams.setup?(team),
+           team_name: Plausible.Teams.name(team),
+           email: user.email,
+           notes: notes(user, team),
+           status_label: status_label(team, subscription),
+           status_link: status_link,
+           plan_label: plan_label(subscription, plan),
+           plan_link: plan_link(subscription),
+           sites_count: Teams.owned_sites_count(team)
+         }}
+      end
     end
   end
 
@@ -110,9 +171,10 @@ defmodule Plausible.HelpScout do
     search_term = "%#{term}%"
 
     domain_query =
-      from(s in Plausible.Site,
-        inner_join: sm in assoc(s, :memberships),
-        where: sm.user_id == parent_as(:user).id and sm.role == :owner,
+      from(s in Plausible.Site.regular(),
+        inner_join: t in assoc(s, :team),
+        inner_join: tm in assoc(t, :team_memberships),
+        where: tm.user_id == parent_as(:user).id and tm.role == :owner,
         where: ilike(s.domain, ^search_term) or ilike(s.domain_changed_from, ^search_term),
         select: 1
       )
@@ -123,7 +185,7 @@ defmodule Plausible.HelpScout do
       like(u.email, ^search_term) or exists(domain_query)
     )
     |> limit(5)
-    |> select([user: u, site_membership: sm], %{email: u.email, sites_count: count(sm.id)})
+    |> select([user: u, sites: s], %{email: u.email, sites_count: count(s.id)})
     |> Repo.all()
   end
 
@@ -137,31 +199,31 @@ defmodule Plausible.HelpScout do
     ])
   end
 
-  defp status_label(user) do
-    subscription_active? = Billing.Subscriptions.active?(user.subscription)
-    trial? = Plausible.Users.on_trial?(user)
+  defp status_label(team, subscription) do
+    subscription_active? = Billing.Subscriptions.active?(subscription)
+    trial? = Teams.on_trial?(team)
 
     cond do
-      not subscription_active? and not trial? and is_nil(user.trial_expiry_date) ->
+      not subscription_active? and not trial? and (is_nil(team) or is_nil(team.trial_expiry_date)) ->
         "None"
 
-      is_nil(user.subscription) and not trial? ->
+      is_nil(subscription) and not trial? ->
         "Expired trial"
 
       trial? ->
         "Trial"
 
-      user.subscription.status == Subscription.Status.deleted() ->
+      subscription.status == Subscription.Status.deleted() ->
         if subscription_active? do
           "Pending cancellation"
         else
           "Canceled"
         end
 
-      user.subscription.status == Subscription.Status.paused() ->
+      subscription.status == Subscription.Status.paused() ->
         "Paused"
 
-      Plausible.Sites.owned_sites_locked?(user) ->
+      Teams.locked?(team) ->
         "Dashboard locked"
 
       subscription_active? ->
@@ -228,13 +290,15 @@ defmodule Plausible.HelpScout do
   defp users_query() do
     from(u in Plausible.Auth.User,
       as: :user,
-      left_join: sm in assoc(u, :site_memberships),
-      on: sm.role == :owner,
-      as: :site_membership,
-      left_join: s in assoc(sm, :site),
-      as: :site,
+      left_join: tm in assoc(u, :team_memberships),
+      on: tm.role == :owner,
+      as: :team_memberships,
+      left_join: t in assoc(tm, :team),
+      left_join: s in assoc(t, :sites),
+      as: :sites,
+      where: is_nil(s) or not s.consolidated,
       group_by: u.id,
-      order_by: [desc: count(sm.id)]
+      order_by: [desc: count(s.id)]
     )
   end
 
@@ -360,5 +424,17 @@ defmodule Plausible.HelpScout do
 
   defp config() do
     Application.fetch_env!(:plausible, __MODULE__)
+  end
+
+  defp notes(user, team) do
+    notes =
+      [
+        user.notes,
+        team && team.notes
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n")
+
+    if notes != "", do: notes
   end
 end

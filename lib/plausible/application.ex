@@ -13,102 +13,211 @@ defmodule Plausible.Application do
     # in CE we start the endpoint under site_encrypt for automatic https
     endpoint = on_ee(do: PlausibleWeb.Endpoint, else: maybe_https_endpoint())
 
-    children = [
-      Plausible.Cache.Stats,
-      Plausible.Repo,
-      Plausible.ClickhouseRepo,
-      Plausible.IngestRepo,
-      Plausible.AsyncInsertRepo,
-      Plausible.ImportDeletionRepo,
-      {Plausible.Auth.TOTP.Vault, key: totp_vault_key()},
-      {Plausible.RateLimit, clean_period: :timer.minutes(10)},
-      Plausible.Ingestion.Counters,
-      {Finch, name: Plausible.Finch, pools: finch_pool_config()},
-      {Phoenix.PubSub, name: Plausible.PubSub},
-      Plausible.Session.Salts,
-      Supervisor.child_spec(Plausible.Event.WriteBuffer, id: Plausible.Event.WriteBuffer),
-      Supervisor.child_spec(Plausible.Session.WriteBuffer, id: Plausible.Session.WriteBuffer),
-      ReferrerBlocklist,
-      Plausible.Cache.Adapter.child_spec(:customer_currency, :cache_customer_currency,
-        ttl_check_interval: :timer.minutes(5),
-        global_ttl: :timer.minutes(60)
-      ),
-      Plausible.Cache.Adapter.child_spec(:user_agents, :cache_user_agents,
-        ttl_check_interval: :timer.seconds(5),
-        global_ttl: :timer.minutes(60)
-      ),
-      Plausible.Cache.Adapter.child_spec(:sessions, :cache_sessions,
-        ttl_check_interval: :timer.seconds(1),
-        global_ttl: :timer.minutes(30)
-      ),
-      warmed_cache(Plausible.Site.Cache,
-        adapter_opts: [ttl_check_interval: false],
-        warmers: [
-          refresh_all:
-            {Plausible.Site.Cache.All,
-             interval: :timer.minutes(15) + Enum.random(1..:timer.seconds(10))},
-          refresh_updated_recently:
-            {Plausible.Site.Cache.RecentlyUpdated, interval: :timer.seconds(30)}
-        ]
-      ),
-      warmed_cache(Plausible.Shield.IPRuleCache,
-        adapter_opts: [ttl_check_interval: false],
-        warmers: [
-          refresh_all:
-            {Plausible.Shield.IPRuleCache.All,
-             interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
-          refresh_updated_recently:
-            {Plausible.Shield.IPRuleCache.RecentlyUpdated, interval: :timer.seconds(35)}
-        ]
-      ),
-      warmed_cache(Plausible.Shield.CountryRuleCache,
-        adapter_opts: [ttl_check_interval: false],
-        warmers: [
-          refresh_all:
-            {Plausible.Shield.CountryRuleCache.All,
-             interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
-          refresh_updated_recently:
-            {Plausible.Shield.CountryRuleCache.RecentlyUpdated, interval: :timer.seconds(35)}
-        ]
-      ),
-      warmed_cache(Plausible.Shield.PageRuleCache,
-        adapter_opts: [ttl_check_interval: false, ets_options: [:bag]],
-        warmers: [
-          refresh_all:
-            {Plausible.Shield.PageRuleCache.All,
-             interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
-          refresh_updated_recently:
-            {Plausible.Shield.PageRuleCache.RecentlyUpdated, interval: :timer.seconds(35)}
-        ]
-      ),
-      warmed_cache(Plausible.Shield.HostnameRuleCache,
-        adapter_opts: [ttl_check_interval: false, ets_options: [:bag]],
-        warmers: [
-          refresh_all:
-            {Plausible.Shield.HostnameRuleCache.All,
-             interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
-          refresh_updated_recently:
-            {Plausible.Shield.HostnameRuleCache.RecentlyUpdated, interval: :timer.seconds(25)}
-        ]
-      ),
-      endpoint,
-      {Oban, Application.get_env(:plausible, Oban)},
-      Plausible.PromEx
-    ]
+    cluster =
+      on_ee(
+        do:
+          {Cluster.Supervisor,
+           [
+             [
+               default: [
+                 strategy: Cluster.Strategy.ErlangHosts,
+                 config: [timeout: 30_000]
+               ]
+             ],
+             [name: Plausible.ClusterSupervisor]
+           ]}
+      )
 
-    on_ee do
-      children = children ++ help_scout_vault()
-    end
+    children =
+      [
+        cluster,
+        {PartitionSupervisor,
+         child_spec: Task.Supervisor, name: Plausible.UserAgentParseTaskSupervisor},
+        Plausible.Session.BalancerSupervisor,
+        Plausible.PromEx,
+        {Plausible.Auth.TOTP.Vault, key: totp_vault_key()},
+        Plausible.Repo,
+        Plausible.ClickhouseRepo,
+        Plausible.IngestRepo,
+        Plausible.AsyncInsertRepo,
+        Plausible.ImportDeletionRepo,
+        Plausible.Cache.Adapter.child_spec(:customer_currency, :cache_customer_currency,
+          ttl_check_interval: :timer.minutes(5),
+          n_lock_partitions: 1,
+          global_ttl: :timer.minutes(60)
+        ),
+        Plausible.Cache.Adapter.child_spec(:user_agents, :cache_user_agents,
+          ttl_check_interval: :timer.minutes(5),
+          global_ttl: :timer.minutes(60),
+          n_lock_partitions: 1,
+          ets_options: [read_concurrency: true, write_concurrency: true]
+        ),
+        Plausible.Cache.Adapter.child_specs(:sessions, :cache_sessions,
+          ttl_check_interval: :timer.seconds(10),
+          global_ttl: :timer.minutes(30),
+          n_lock_partitions: 1,
+          ets_options: [read_concurrency: true, write_concurrency: true]
+        ),
+        {Plausible.Session.Transfer,
+         base_path: Application.get_env(:plausible, :session_transfer_dir)},
+        warmed_cache(Plausible.Site.Cache,
+          adapter_opts: [
+            n_lock_partitions: 1,
+            ttl_check_interval: false,
+            ets_options: [read_concurrency: true]
+          ],
+          warmers: [
+            refresh_all:
+              {Plausible.Site.Cache.All,
+               interval: :timer.minutes(15) + Enum.random(1..:timer.seconds(10))},
+            refresh_updated_recently:
+              {Plausible.Site.Cache.RecentlyUpdated, interval: :timer.seconds(30)}
+          ]
+        ),
+        on_ee do
+          warmed_cache(Plausible.ConsolidatedView.Cache,
+            adapter_opts: [
+              n_lock_partitions: 1,
+              ttl_check_interval: false,
+              ets_options: [read_concurrency: true]
+            ],
+            warmers: [
+              refresh_all:
+                {Plausible.ConsolidatedView.Cache.All,
+                 interval: :timer.minutes(20) + Enum.random(1..:timer.seconds(10))},
+              refresh_updated_recently:
+                {Plausible.ConsolidatedView.Cache.RecentlyUpdated, interval: :timer.minutes(1)}
+            ]
+          )
+        end,
+        warmed_cache(Plausible.Shield.IPRuleCache,
+          adapter_opts: [
+            n_lock_partitions: 1,
+            ttl_check_interval: false,
+            ets_options: [read_concurrency: true]
+          ],
+          warmers: [
+            refresh_all:
+              {Plausible.Shield.IPRuleCache.All,
+               interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
+            refresh_updated_recently:
+              {Plausible.Shield.IPRuleCache.RecentlyUpdated, interval: :timer.seconds(35)}
+          ]
+        ),
+        warmed_cache(Plausible.Shield.CountryRuleCache,
+          adapter_opts: [
+            n_lock_partitions: 1,
+            ttl_check_interval: false,
+            ets_options: [read_concurrency: true]
+          ],
+          warmers: [
+            refresh_all:
+              {Plausible.Shield.CountryRuleCache.All,
+               interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
+            refresh_updated_recently:
+              {Plausible.Shield.CountryRuleCache.RecentlyUpdated, interval: :timer.seconds(35)}
+          ]
+        ),
+        warmed_cache(Plausible.Shield.PageRuleCache,
+          adapter_opts: [
+            n_lock_partitions: 1,
+            ttl_check_interval: false,
+            ets_options: [:bag, read_concurrency: true]
+          ],
+          warmers: [
+            refresh_all:
+              {Plausible.Shield.PageRuleCache.All,
+               interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
+            refresh_updated_recently:
+              {Plausible.Shield.PageRuleCache.RecentlyUpdated, interval: :timer.seconds(35)}
+          ]
+        ),
+        warmed_cache(Plausible.Shield.HostnameRuleCache,
+          adapter_opts: [
+            n_lock_partitions: 1,
+            ttl_check_interval: false,
+            ets_options: [:bag, read_concurrency: true]
+          ],
+          warmers: [
+            refresh_all:
+              {Plausible.Shield.HostnameRuleCache.All,
+               interval: :timer.minutes(3) + Enum.random(1..:timer.seconds(10))},
+            refresh_updated_recently:
+              {Plausible.Shield.HostnameRuleCache.RecentlyUpdated, interval: :timer.seconds(25)}
+          ]
+        ),
+        on_ee do
+          warmed_cache(Plausible.Stats.SamplingCache,
+            adapter_opts: [
+              n_lock_partitions: 1,
+              ttl_check_interval: false,
+              ets_options: [read_concurrency: true]
+            ],
+            warmers: [
+              refresh_all:
+                {Plausible.Stats.SamplingCache.All,
+                 interval: :timer.hours(24) + Enum.random(1..:timer.minutes(60))}
+            ]
+          )
+        end,
+        on_ee do
+          warmed_cache(Plausible.Site.TrackerScriptIdCache,
+            adapter_opts: [
+              n_lock_partitions: 1,
+              ttl_check_interval: false,
+              ets_options: [read_concurrency: true]
+            ],
+            warmers: [
+              refresh_all:
+                {Plausible.Site.TrackerScriptIdCache.All,
+                 interval: :timer.minutes(180) + Enum.random(1..:timer.seconds(10))},
+              refresh_updated_recently:
+                {Plausible.Site.TrackerScriptIdCache.RecentlyUpdated,
+                 interval: :timer.seconds(30)}
+            ]
+          )
+        else
+          warmed_cache(Plausible.Site.TrackerScriptCache,
+            adapter_opts: [
+              n_lock_partitions: 1,
+              ttl_check_interval: false,
+              ets_options: [read_concurrency: true]
+            ],
+            warmers: [
+              refresh_all:
+                {Plausible.Site.TrackerScriptCache.All,
+                 interval: :timer.minutes(180) + Enum.random(1..:timer.seconds(10))},
+              refresh_updated_recently:
+                {Plausible.Site.TrackerScriptCache.RecentlyUpdated, interval: :timer.seconds(30)}
+            ]
+          )
+        end,
+        Plausible.Ingestion.Counters,
+        Plausible.Session.Salts,
+        Supervisor.child_spec(Plausible.Event.WriteBuffer, id: Plausible.Event.WriteBuffer),
+        Supervisor.child_spec(Plausible.Session.WriteBuffer, id: Plausible.Session.WriteBuffer),
+        ReferrerBlocklist,
+        {Plausible.RateLimit, clean_period: :timer.minutes(10)},
+        {Finch, name: Plausible.Finch, pools: finch_pool_config()},
+        {Phoenix.PubSub, name: Plausible.PubSub},
+        endpoint,
+        {Oban, Application.get_env(:plausible, Oban)},
+        on_ee do
+          help_scout_vault()
+        end
+      ]
+      |> List.flatten()
+      |> Enum.reject(&is_nil/1)
 
     opts = [strategy: :one_for_one, name: Plausible.Supervisor]
 
     setup_request_logging()
     setup_sentry()
     setup_opentelemetry()
+    Plausible.Ingestion.Persistor.TelemetryHandler.install()
 
     setup_geolocation()
     Location.load_all()
-    Plausible.Ingestion.Source.init()
     Plausible.Geo.await_loader()
 
     Supervisor.start_link(List.flatten(children), opts)
@@ -154,6 +263,7 @@ defmodule Plausible.Application do
       "https://icons.duckduckgo.com",
       Config.Reader.merge(default_opts, conn_opts: [transport_opts: [timeout: 15_000]])
     )
+    |> maybe_add_persistor_pool(default_opts)
     |> maybe_add_sentry_pool(default_opts)
     |> maybe_add_paddle_pool(default_opts)
     |> maybe_add_google_pools(default_opts)
@@ -161,11 +271,42 @@ defmodule Plausible.Application do
 
   defp maybe_add_sentry_pool(pool_config, default) do
     case Sentry.Config.dsn() do
-      {"http" <> _rest = url, _, _} ->
+      %{endpoint_uri: "http" <> _rest = url} ->
         Map.put(pool_config, url, Config.Reader.merge(default, size: 50))
 
       nil ->
         pool_config
+    end
+  end
+
+  defp maybe_add_persistor_pool(pool_config, default) do
+    backend =
+      :plausible
+      |> Application.fetch_env!(Plausible.Ingestion.Persistor)
+      |> Keyword.fetch!(:backend)
+
+    persistor_conf = Application.get_env(:plausible, Plausible.Ingestion.Persistor.Remote)
+
+    if backend in [
+         Plausible.Ingestion.Persistor.Remote,
+         Plausible.Ingestion.Persistor.EmbeddedWithRelay
+       ] do
+      persistor_url = Keyword.fetch!(persistor_conf, :url)
+      count = Keyword.fetch!(persistor_conf, :count)
+      timeout_ms = Keyword.fetch!(persistor_conf, :timeout_ms)
+
+      Map.put(
+        pool_config,
+        persistor_url,
+        Config.Reader.merge(
+          default,
+          protocols: [:http2],
+          count: count,
+          conn_opts: [transport_opts: [timeout: timeout_ms, nodelay: false]]
+        )
+      )
+    else
+      pool_config
     end
   end
 

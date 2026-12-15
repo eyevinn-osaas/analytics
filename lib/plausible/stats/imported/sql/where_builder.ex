@@ -49,11 +49,11 @@ defmodule Plausible.Stats.Imported.SQL.WhereBuilder do
     |> Enum.reduce(fn condition, acc -> dynamic([], ^acc or ^condition) end)
   end
 
-  defp add_filter(query, [_operation, dimension, _clauses] = filter) do
+  defp add_filter(query, [_operation, dimension, _clauses | _rest] = filter) do
     db_field = Plausible.Stats.Filters.without_prefix(dimension)
 
     if db_field == :goal do
-      Plausible.Goals.Filters.add_filter(query, filter, imported?: true)
+      Plausible.Stats.Goals.add_filter(query, filter, imported?: true)
     else
       mapped_db_field = Map.get(@db_field_mappings, db_field, db_field)
 

@@ -46,24 +46,45 @@ defmodule PlausibleWeb.StatsController do
 
   alias Plausible.Sites
   alias Plausible.Stats.{Filters, Query}
+  alias Plausible.Teams
   alias PlausibleWeb.Api
+  alias Plausible.Billing.Feature.SharedLinks
 
   plug(PlausibleWeb.Plugs.AuthorizeSiteAccess when action in [:stats, :csv_export])
 
   def stats(%{assigns: %{site: site}} = conn, _params) do
-    site = Plausible.Repo.preload(site, :owner)
+    site = Plausible.Repo.preload(site, :owners)
+    site_role = conn.assigns[:site_role]
+    current_user = conn.assigns[:current_user]
     stats_start_date = Plausible.Sites.stats_start_date(site)
-    can_see_stats? = not Sites.locked?(site) or conn.assigns[:current_user_role] == :super_admin
-    demo = site.domain == PlausibleWeb.Endpoint.host()
+    can_see_stats? = not Teams.locked?(site.team) or site_role == :super_admin
+    demo = site.domain == "plausible.io"
     dogfood_page_path = if demo, do: "/#{site.domain}", else: "/:dashboard"
-    skip_to_dashboard? = conn.params["skip_to_dashboard"] == "true"
+
+    consolidated_view? = Plausible.Sites.consolidated?(site)
+
+    consolidated_view_available? =
+      on_ee(do: Plausible.ConsolidatedView.ok_to_display?(site.team), else: false)
+
+    team_identifier = site.team.identifier
+
+    skip_to_dashboard? =
+      conn.params["skip_to_dashboard"] == "true" or consolidated_view?
+
+    {:ok, segments} = Plausible.Segments.get_all_for_site(site, site_role)
 
     cond do
+      consolidated_view? and not consolidated_view_available? and site_role != :super_admin ->
+        redirect(conn, to: Routes.site_path(conn, :index))
+
       (stats_start_date && can_see_stats?) || (can_see_stats? && skip_to_dashboard?) ->
+        flags = get_flags(current_user, site)
+
         conn
         |> put_resp_header("x-robots-tag", "noindex, nofollow")
         |> render("stats.html",
           site: site,
+          site_role: site_role,
           has_goals: Plausible.Sites.has_goals?(site),
           revenue_goals: list_revenue_goals(site),
           funnels: list_funnels(site),
@@ -72,17 +93,23 @@ defmodule PlausibleWeb.StatsController do
           native_stats_start_date: NaiveDateTime.to_date(site.native_stats_start_at),
           title: title(conn, site),
           demo: demo,
-          flags: get_flags(conn.assigns[:current_user], site),
+          flags: flags,
           is_dbip: is_dbip(),
-          dogfood_page_path: dogfood_page_path,
-          load_dashboard_js: true
+          segments: segments,
+          load_dashboard_js: true,
+          hide_footer?: if(ce?() || demo, do: false, else: site_role != :public),
+          consolidated_view?: consolidated_view?,
+          consolidated_view_available?: consolidated_view_available?,
+          team_identifier: team_identifier,
+          limited_to_segment_id: nil,
+          connect_live_socket: PlausibleWeb.Live.Dashboard.enabled?(site)
         )
 
       !stats_start_date && can_see_stats? ->
-        redirect(conn, external: Routes.site_path(conn, :verification, site.domain))
+        redirect(conn, to: Routes.site_path(conn, :verification, site.domain))
 
-      Sites.locked?(site) ->
-        site = Plausible.Repo.preload(site, :owner)
+      Teams.locked?(site.team) ->
+        site = Plausible.Repo.preload(site, :owners)
         render(conn, "site_locked.html", site: site, dogfood_page_path: dogfood_page_path)
     end
   end
@@ -107,7 +134,7 @@ defmodule PlausibleWeb.StatsController do
   """
   def csv_export(conn, params) do
     if is_nil(params["interval"]) or Plausible.Stats.Interval.valid?(params["interval"]) do
-      site = Plausible.Repo.preload(conn.assigns.site, :owner)
+      site = Plausible.Repo.preload(conn.assigns.site, :owners)
       query = Query.from(site, params, debug_metadata(conn))
 
       date_range = Query.date_range(query)
@@ -121,6 +148,7 @@ defmodule PlausibleWeb.StatsController do
       csvs = %{
         ~c"visitors.csv" => fn -> main_graph_csv(site, query) end,
         ~c"sources.csv" => fn -> Api.StatsController.sources(conn, params) end,
+        ~c"channels.csv" => fn -> Api.StatsController.channels(conn, params) end,
         ~c"utm_mediums.csv" => fn -> Api.StatsController.utm_mediums(conn, params) end,
         ~c"utm_sources.csv" => fn -> Api.StatsController.utm_sources(conn, params) end,
         ~c"utm_campaigns.csv" => fn -> Api.StatsController.utm_campaigns(conn, params) end,
@@ -143,15 +171,6 @@ defmodule PlausibleWeb.StatsController do
         ~c"referrers.csv" => fn -> Api.StatsController.referrers(conn, params) end,
         ~c"custom_props.csv" => fn -> Api.StatsController.all_custom_prop_values(conn, params) end
       }
-
-      # credo:disable-for-lines:7
-      csvs =
-        if FunWithFlags.enabled?(:channels, for: site) ||
-             FunWithFlags.enabled?(:channels, for: conn.assigns[:current_user]) do
-          Map.put(csvs, ~c"channels.csv", fn -> Api.StatsController.channels(conn, params) end)
-        else
-          csvs
-        end
 
       csv_values =
         Map.values(csvs)
@@ -191,8 +210,12 @@ defmodule PlausibleWeb.StatsController do
   end
 
   defp csv_graph_metrics(query) do
+    include_scroll_depth? =
+      !query.include_imported &&
+        Filters.filtering_on_dimension?(query, "event:page", behavioral_filters: :ignore)
+
     {metrics, column_headers} =
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if Filters.filtering_on_dimension?(query, "event:goal", max_depth: 0) do
         {
           [:visitors, :events, :conversion_rate],
           [:date, :unique_conversions, :total_conversions, :conversion_rate]
@@ -206,6 +229,8 @@ defmodule PlausibleWeb.StatsController do
           :bounce_rate,
           :visit_duration
         ]
+
+        metrics = if include_scroll_depth?, do: metrics ++ [:scroll_depth], else: metrics
 
         {
           metrics,
@@ -235,13 +260,14 @@ defmodule PlausibleWeb.StatsController do
   """
   def shared_link(conn, %{"domain" => domain, "auth" => auth}) do
     case find_shared_link(domain, auth) do
-      {:password_protected, shared_link} ->
-        render_password_protected_shared_link(conn, shared_link)
+      {:ok, shared_link} ->
+        if Plausible.Site.SharedLink.password_protected?(shared_link) do
+          render_password_protected_shared_link(conn, shared_link)
+        else
+          render_shared_link(conn, shared_link)
+        end
 
-      {:unlisted, shared_link} ->
-        render_shared_link(conn, shared_link)
-
-      :not_found ->
+      {:error, :not_found} ->
         render_error(conn, 404)
     end
   end
@@ -268,17 +294,28 @@ defmodule PlausibleWeb.StatsController do
     render_error(conn, 400)
   end
 
-  defp render_password_protected_shared_link(conn, shared_link) do
-    with conn <- Plug.Conn.fetch_cookies(conn),
-         {:ok, token} <- Map.fetch(conn.req_cookies, shared_link_cookie_name(shared_link.slug)),
+  def validate_shared_link_password(conn, shared_link) do
+    with {:ok, token} <- Map.fetch(conn.req_cookies, shared_link_cookie_name(shared_link.slug)),
          {:ok, %{slug: token_slug}} <- Plausible.Auth.Token.verify_shared_link(token),
          true <- token_slug == shared_link.slug do
-      render_shared_link(conn, shared_link)
+      {:ok, shared_link}
     else
-      _e ->
+      _e -> {:error, :unauthorized}
+    end
+  end
+
+  defp render_password_protected_shared_link(conn, shared_link) do
+    conn = Plug.Conn.fetch_cookies(conn)
+
+    case validate_shared_link_password(conn, shared_link) do
+      {:ok, shared_link} ->
+        render_shared_link(conn, shared_link)
+
+      _ ->
         conn
         |> render("shared_link_password.html",
           link: shared_link,
+          query_string: conn.query_string,
           dogfood_page_path: "/share/:dashboard"
         )
     end
@@ -288,21 +325,19 @@ defmodule PlausibleWeb.StatsController do
     link_query =
       from(link in Plausible.Site.SharedLink,
         inner_join: site in assoc(link, :site),
+        inner_join: team in assoc(site, :team),
         where: link.slug == ^auth,
         where: site.domain == ^domain,
         limit: 1,
-        preload: [site: site]
+        preload: [site: {site, team: team}]
       )
 
     case Repo.one(link_query) do
-      %Plausible.Site.SharedLink{password_hash: hash} = link when not is_nil(hash) ->
-        {:password_protected, link}
-
       %Plausible.Site.SharedLink{} = link ->
-        {:unlisted, link}
+        {:ok, link}
 
       nil ->
-        :not_found
+        {:error, :not_found}
     end
   end
 
@@ -317,12 +352,17 @@ defmodule PlausibleWeb.StatsController do
 
         conn
         |> put_resp_cookie(shared_link_cookie_name(slug), token)
-        |> redirect(to: "/share/#{URI.encode_www_form(shared_link.site.domain)}?auth=#{slug}")
+        |> redirect(
+          to:
+            Routes.stats_path(conn, :shared_link, shared_link.site.domain, auth: slug) <>
+              qs_appendix(conn)
+        )
       else
         conn
         |> render("shared_link_password.html",
           link: shared_link,
           error: "Incorrect password. Please try again.",
+          query_string: conn.query_string,
           dogfood_page_path: "/share/:dashboard"
         )
       end
@@ -331,17 +371,82 @@ defmodule PlausibleWeb.StatsController do
     end
   end
 
+  def qs_appendix(conn)
+      when is_nil(conn.query_string) or
+             (is_binary(conn.query_string) and byte_size(conn.query_string)) == 0,
+      do: ""
+
+  def qs_appendix(conn), do: "&#{conn.query_string}"
+
   defp render_shared_link(conn, shared_link) do
+    shared_links_feature_access? =
+      SharedLinks.check_availability(shared_link.site.team) == :ok or
+        shared_link.name in Plausible.Sites.shared_link_special_names()
+
     cond do
-      !shared_link.site.locked ->
-        shared_link = Plausible.Repo.preload(shared_link, site: :owner)
+      Teams.locked?(shared_link.site.team) ->
+        owners = Plausible.Repo.preload(shared_link.site, :owners)
+
+        render(conn, "site_locked.html",
+          owners: owners,
+          site: shared_link.site,
+          dogfood_page_path: "/share/:dashboard"
+        )
+
+      not shared_links_feature_access? ->
+        owners = Plausible.Repo.preload(shared_link.site, :owners)
+
+        render(conn, "site_locked.html",
+          only_shared_link_access_missing?: true,
+          owners: owners,
+          site: shared_link.site,
+          dogfood_page_path: "/share/:dashboard"
+        )
+
+      not Teams.locked?(shared_link.site.team) ->
+        current_user = conn.assigns[:current_user]
+        site_role = get_fallback_site_role(conn)
+        shared_link = Plausible.Repo.preload(shared_link, :segment, site: [:owners])
         stats_start_date = Plausible.Sites.stats_start_date(shared_link.site)
+
+        flags = get_flags(current_user, shared_link.site)
+
+        limited_to_segment_id =
+          if Plausible.Site.SharedLink.limited_to_segment?(shared_link) do
+            shared_link.segment.id
+          else
+            nil
+          end
+
+        segments =
+          if is_nil(limited_to_segment_id) do
+            {:ok, segments} = Plausible.Segments.get_all_for_site(shared_link.site, site_role)
+            segments
+          else
+            shared_link.segment
+            |> Map.take([
+              :id,
+              :name,
+              :type,
+              :inserted_at,
+              :updated_at,
+              :segment_data
+            ])
+            |> List.wrap()
+          end
+
+        embedded? = conn.params["embed"] == "true"
+
+        true = Plausible.Sites.regular?(shared_link.site)
+
+        team_identifier = shared_link.site.team.identifier
 
         conn
         |> put_resp_header("x-robots-tag", "noindex, nofollow")
         |> delete_resp_header("x-frame-options")
         |> render("stats.html",
           site: shared_link.site,
+          site_role: site_role,
           has_goals: Sites.has_goals?(shared_link.site),
           revenue_goals: list_revenue_goals(shared_link.site),
           funnels: list_funnels(shared_link.site),
@@ -350,32 +455,32 @@ defmodule PlausibleWeb.StatsController do
           native_stats_start_date: NaiveDateTime.to_date(shared_link.site.native_stats_start_at),
           title: title(conn, shared_link.site),
           demo: false,
-          dogfood_page_path: "/share/:dashboard",
           shared_link_auth: shared_link.slug,
-          embedded: conn.params["embed"] == "true",
+          embedded: embedded?,
           background: conn.params["background"],
           theme: conn.params["theme"],
-          flags: get_flags(conn.assigns[:current_user], shared_link.site),
+          flags: flags,
           is_dbip: is_dbip(),
-          load_dashboard_js: true
-        )
-
-      Sites.locked?(shared_link.site) ->
-        owner = Plausible.Repo.preload(shared_link.site, :owner)
-
-        render(conn, "site_locked.html",
-          owner: owner,
-          site: shared_link.site,
-          dogfood_page_path: "/share/:dashboard"
+          segments: segments,
+          load_dashboard_js: true,
+          hide_footer?: if(ce?(), do: embedded?, else: embedded? || site_role != :public),
+          # no shared links for consolidated views
+          consolidated_view?: false,
+          consolidated_view_available?: false,
+          team_identifier: team_identifier,
+          limited_to_segment_id: limited_to_segment_id
         )
     end
   end
+
+  defp get_fallback_site_role(conn),
+    do: if(role = conn.assigns[:site_role], do: role, else: :public)
 
   defp shared_link_cookie_name(slug), do: "shared-link-" <> slug
 
   defp get_flags(user, site),
     do:
-      [:channels, :saved_segments]
+      [:live_dashboard]
       |> Enum.map(fn flag ->
         {flag, FunWithFlags.enabled?(flag, for: user) || FunWithFlags.enabled?(flag, for: site)}
       end)

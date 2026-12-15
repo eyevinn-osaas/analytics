@@ -101,6 +101,8 @@ defmodule PlausibleWeb.Live.Components.Modal do
 
   """
 
+  @test_preload_override? Mix.env() in [:test, :ce_test]
+
   use PlausibleWeb, :live_component
 
   alias Phoenix.LiveView
@@ -131,7 +133,11 @@ defmodule PlausibleWeb.Live.Components.Modal do
 
   @impl true
   def update(assigns, socket) do
-    preload? = Map.get(assigns, :preload?, true)
+    # NOTE: This is a workaround for @test_preload_override? being computed
+    # at build time, where Mix.env() is available. Otherwise, dialyzer
+    # complains.
+    preload_override? = :erlang.phash2(1, 1) == 0 and @test_preload_override?
+    preload? = preload_override? || Map.get(assigns, :preload?, true)
 
     socket =
       assign(socket,
@@ -157,7 +163,7 @@ defmodule PlausibleWeb.Live.Components.Modal do
 
   def render(assigns) do
     class = [
-      "md:w-1/2 w-full max-w-md mx-auto bg-white dark:bg-gray-800 shadow-xl rounded-lg px-8 pt-6 pb-8 top-24",
+      "md:w-1/2 w-full max-w-md mx-auto bg-white dark:bg-gray-900 shadow-2xl rounded-lg px-8 pt-6 pb-8 top-24",
       assigns.class
     ]
 
@@ -217,12 +223,12 @@ defmodule PlausibleWeb.Live.Components.Modal do
       <div
         x-show="modalOpen || modalPreopen"
         x-transition:enter="transition ease-out duration-300"
-        x-transition:enter-start="bg-opacity-0"
-        x-transition:enter-end="bg-opacity-75"
+        x-transition:enter-start="bg-gray-500/0"
+        x-transition:enter-end="bg-gray-500/75"
         x-transition:leave="transition ease-in duration-200"
-        x-transition:leave-start="bg-opacity-75"
-        x-transition:leave-end="bg-opacity-0"
-        class="fixed inset-0 bg-gray-500 bg-opacity-75 z-[2050]"
+        x-transition:leave-start="bg-gray-500/75"
+        x-transition:leave-end="bg-gray-500/0"
+        class="fixed inset-0 bg-gray-500/75 z-[2050]"
       >
       </div>
       <div
@@ -260,7 +266,7 @@ defmodule PlausibleWeb.Live.Components.Modal do
           x-transition:leave-end="opacity-0 translate-y-4 sm:translate-y-0 sm:scale-95"
           x-on:click.outside="closeModal()"
         >
-          <%= render_slot(@inner_block, modal_unique_id(@modal_sequence_id)) %>
+          {render_slot(@inner_block, modal_unique_id(@modal_sequence_id))}
         </Phoenix.Component.focus_wrap>
         <div x-show="modalOpen" class="modal-loading hidden w-full self-center">
           <div class="text-center">

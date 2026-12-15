@@ -4,7 +4,7 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
   """
 
   import Ecto.Query
-  import Plausible.Stats.Time, only: [utc_boundaries: 2]
+  import Plausible.Stats.Time, only: [utc_boundaries: 1]
   import Plausible.Stats.Filters.Utils, only: [page_regex: 1]
 
   use Plausible.Stats.SQL.Fragments
@@ -19,8 +19,8 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
   ]
 
   @doc "Builds WHERE clause for a given Query against sessions or events table"
-  def build(table, site, query) do
-    base_condition = filter_site_time_range(table, site, query)
+  def build(table, query) do
+    base_condition = filter_site_time_range(table, query)
 
     query.filters
     |> Enum.map(&add_filter(table, query, &1))
@@ -41,17 +41,27 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
     end
   end
 
-  defp filter_site_time_range(:events, site, query) do
-    {first_datetime, last_datetime} = utc_boundaries(query, site)
-
-    dynamic(
-      [e],
-      e.site_id == ^site.id and e.timestamp >= ^first_datetime and e.timestamp <= ^last_datetime
-    )
+  defp filter_site_time_range(table, query) do
+    dynamic([], ^filter_site_id(query) and ^filter_time_range(table, query))
   end
 
-  defp filter_site_time_range(:sessions, site, query) do
-    {first_datetime, last_datetime} = utc_boundaries(query, site)
+  defp filter_site_id(query) do
+    case query.consolidated_site_ids do
+      nil ->
+        dynamic([x], x.site_id == ^query.site_id)
+
+      [_ | _] = ids ->
+        dynamic([x], fragment("? in ?", x.site_id, ^ids))
+    end
+  end
+
+  defp filter_time_range(:events, query) do
+    {first_datetime, last_datetime} = utc_boundaries(query)
+    dynamic([e], e.timestamp >= ^first_datetime and e.timestamp <= ^last_datetime)
+  end
+
+  defp filter_time_range(:sessions, query) do
+    {first_datetime, last_datetime} = utc_boundaries(query)
 
     # Counts each _active_ session in time range even if they started before
     dynamic(
@@ -66,8 +76,7 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
       # Without it, the sample factor would be greatly overestimated for large sites,
       # as query would be estimated to return _all_ rows matching other conditions
       # before `start == last_datetime`.
-      s.site_id == ^site.id and
-        s.start >= ^NaiveDateTime.add(first_datetime, -7, :day) and
+      s.start >= ^NaiveDateTime.add(first_datetime, -7, :day) and
         s.timestamp >= ^first_datetime and
         s.start <= ^last_datetime
     )
@@ -93,12 +102,26 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
     |> Enum.reduce(fn condition, acc -> dynamic([], ^acc or ^condition) end)
   end
 
-  defp add_filter(:events, _query, [:is, "event:name", list]) do
-    dynamic([e], e.name in ^list)
+  defp add_filter(_table, query, [:has_done, filter]) do
+    condition =
+      dynamic([], ^filter_site_time_range(:events, query) and ^add_filter(:events, query, filter))
+
+    dynamic(
+      [t],
+      t.session_id in subquery(from(e in "events_v2", where: ^condition, select: e.session_id))
+    )
   end
 
-  defp add_filter(:events, query, [_, "event:goal", _] = filter) do
-    Plausible.Goals.Filters.add_filter(query, filter)
+  defp add_filter(table, query, [:has_not_done, filter]) do
+    dynamic([], not (^add_filter(table, query, [:has_done, filter])))
+  end
+
+  defp add_filter(:events, _query, [:is, "event:name" | _rest] = filter) do
+    in_clause(col_value(:name), filter)
+  end
+
+  defp add_filter(:events, query, [_, "event:goal" | _rest] = filter) do
+    Plausible.Stats.Goals.add_filter(query, filter)
   end
 
   defp add_filter(:events, _query, [_, "event:page" | _rest] = filter) do
@@ -123,7 +146,7 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
          [_, "visit:" <> key | _rest] = filter
        ) do
     # Filter events query with visit dimension if possible
-    field_name = String.to_existing_atom(key)
+    field_name = db_field_name(key)
 
     if Enum.member?(@sessions_only_visit_fields, field_name) do
       true
@@ -137,7 +160,7 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
   end
 
   defp add_filter(:sessions, _query, [_, "visit:" <> key | _rest] = filter) do
-    filter_field(String.to_existing_atom(key), filter)
+    filter_field(db_field_name(key), filter)
   end
 
   defp add_filter(:sessions, _query, [_, "event:" <> _ | _rest]) do
@@ -146,7 +169,7 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
   end
 
   defp add_filter(table, _query, filter) do
-    Logger.info("Unable to process garbage filter. No results are returned",
+    Logger.notice("Unable to process garbage filter. No results are returned",
       table: table,
       filter: filter
     )
@@ -154,43 +177,49 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
     false
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:is, _, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [:is, _, clauses | _rest] = filter) do
     none_value_included = Enum.member?(clauses, "(none)")
+    prop_value_expr = custom_prop_value(column_name, prop_name)
 
     dynamic(
       [t],
-      (has_key(t, column_name, ^prop_name) and get_by_key(t, column_name, ^prop_name) in ^clauses) or
+      (has_key(t, column_name, ^prop_name) and ^in_clause(prop_value_expr, filter)) or
         (^none_value_included and not has_key(t, column_name, ^prop_name))
     )
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:is_not, _, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [:is_not, _, clauses | _rest] = filter) do
     none_value_included = Enum.member?(clauses, "(none)")
+    prop_value_expr = custom_prop_value(column_name, prop_name)
 
     dynamic(
       [t],
       (has_key(t, column_name, ^prop_name) and
-         get_by_key(t, column_name, ^prop_name) not in ^clauses) or
+         not (^in_clause(prop_value_expr, filter))) or
         (^none_value_included and
            has_key(t, column_name, ^prop_name) and
-           get_by_key(t, column_name, ^prop_name) not in ^clauses) or
+           not (^in_clause(prop_value_expr, filter))) or
         (not (^none_value_included) and not has_key(t, column_name, ^prop_name))
     )
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:matches_wildcard, dimension, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [:matches_wildcard, dimension, clauses | rest]) do
     regexes = Enum.map(clauses, &page_regex/1)
 
-    filter_custom_prop(prop_name, column_name, [:matches, dimension, regexes])
+    filter_custom_prop(prop_name, column_name, [:matches, dimension, regexes | rest])
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:matches_wildcard_not, dimension, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [
+         :matches_wildcard_not,
+         dimension,
+         clauses | rest
+       ]) do
     regexes = Enum.map(clauses, &page_regex/1)
 
-    filter_custom_prop(prop_name, column_name, [:matches_not, dimension, regexes])
+    filter_custom_prop(prop_name, column_name, [:matches_not, dimension, regexes | rest])
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:matches, _dimension, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [:matches, _dimension, clauses | _rest]) do
     dynamic(
       [t],
       has_key(t, column_name, ^prop_name) and
@@ -202,7 +231,7 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
     )
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:matches_not, _dimension, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [:matches_not, _dimension, clauses | _rest]) do
     dynamic(
       [t],
       has_key(t, column_name, ^prop_name) and
@@ -214,31 +243,23 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
     )
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:contains, _dimension, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [:contains | _rest] = filter) do
     dynamic(
       [t],
       has_key(t, column_name, ^prop_name) and
-        fragment(
-          "multiSearchAny(?, ?)",
-          get_by_key(t, column_name, ^prop_name),
-          ^clauses
-        )
+        ^contains_clause(custom_prop_value(column_name, prop_name), filter)
     )
   end
 
-  defp filter_custom_prop(prop_name, column_name, [:contains_not, _dimension, clauses]) do
+  defp filter_custom_prop(prop_name, column_name, [:contains_not | _] = filter) do
     dynamic(
       [t],
       has_key(t, column_name, ^prop_name) and
-        fragment(
-          "not(multiSearchAny(?, ?))",
-          get_by_key(t, column_name, ^prop_name),
-          ^clauses
-        )
+        not (^contains_clause(custom_prop_value(column_name, prop_name), filter))
     )
   end
 
-  defp filter_field(db_field, [:matches_wildcard, _dimension, glob_exprs]) do
+  defp filter_field(db_field, [:matches_wildcard, _dimension, glob_exprs | _rest]) do
     page_regexes = Enum.map(glob_exprs, &page_regex/1)
 
     dynamic(
@@ -247,40 +268,56 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
     )
   end
 
-  defp filter_field(db_field, [:matches_wildcard_not, dimension, clauses]) do
-    dynamic([], not (^filter_field(db_field, [:matches_wildcard, dimension, clauses])))
+  defp filter_field(db_field, [:matches_wildcard_not | rest]) do
+    dynamic([], not (^filter_field(db_field, [:matches_wildcard | rest])))
   end
 
-  defp filter_field(db_field, [:contains, _dimension, values]) do
-    dynamic([x], fragment("multiSearchAny(?, ?)", type(field(x, ^db_field), :string), ^values))
+  defp filter_field(db_field, [:contains | _rest] = filter) do
+    if no_ref_field?(db_field) do
+      contains_clause_no_ref(col_value_string(db_field), filter)
+    else
+      contains_clause(col_value_string(db_field), filter)
+    end
   end
 
-  defp filter_field(db_field, [:contains_not, dimension, clauses]) do
-    dynamic([], not (^filter_field(db_field, [:contains, dimension, clauses])))
+  defp filter_field(db_field, [:contains_not | rest]) do
+    dynamic([], not (^filter_field(db_field, [:contains | rest])))
   end
 
-  defp filter_field(db_field, [:matches, _dimension, clauses]) do
+  defp filter_field(db_field, [:matches, _dimension, clauses | _rest]) do
     dynamic(
       [x],
       fragment("multiMatchAny(?, ?)", type(field(x, ^db_field), :string), ^clauses)
     )
   end
 
-  defp filter_field(db_field, [:matches_not, dimension, clauses]) do
-    dynamic([], not (^filter_field(db_field, [:matches, dimension, clauses])))
+  defp filter_field(db_field, [:matches_not | rest]) do
+    dynamic([], not (^filter_field(db_field, [:matches | rest])))
   end
 
-  defp filter_field(db_field, [:is, _dimension, clauses]) do
-    list = Enum.map(clauses, &db_field_val(db_field, &1))
-    dynamic([x], field(x, ^db_field) in ^list)
+  defp filter_field(db_field, [:is, _dimension, clauses | _rest] = filter) do
+    list = clauses |> Enum.map(&db_field_val(db_field, &1))
+    in_clause(col_value(db_field), filter, list)
   end
 
-  defp filter_field(db_field, [:is_not, dimension, clauses]) do
-    dynamic([], not (^filter_field(db_field, [:is, dimension, clauses])))
+  defp filter_field(db_field, [:is_not | rest]) do
+    dynamic([], not (^filter_field(db_field, [:is | rest])))
   end
 
   @no_ref "Direct / None"
   @not_set "(not set)"
+
+  defp db_field_name("channel"), do: :acquisition_channel
+  defp db_field_name(name), do: String.to_existing_atom(name)
+
+  defp no_ref_field?(:source), do: true
+  defp no_ref_field?(:referrer), do: true
+  defp no_ref_field?(:utm_medium), do: true
+  defp no_ref_field?(:utm_source), do: true
+  defp no_ref_field?(:utm_campaign), do: true
+  defp no_ref_field?(:utm_content), do: true
+  defp no_ref_field?(:utm_term), do: true
+  defp no_ref_field?(_), do: false
 
   defp db_field_val(:source, @no_ref), do: ""
   defp db_field_val(:referrer, @no_ref), do: ""
@@ -291,4 +328,78 @@ defmodule Plausible.Stats.SQL.WhereBuilder do
   defp db_field_val(:utm_term, @no_ref), do: ""
   defp db_field_val(_, @not_set), do: ""
   defp db_field_val(_, val), do: val
+
+  defp col_value(column_name) do
+    dynamic([t], field(t, ^column_name))
+  end
+
+  # Needed for string functions to work properly
+  defp col_value_string(column_name) do
+    dynamic([t], type(field(t, ^column_name), :string))
+  end
+
+  defp custom_prop_value(column_name, prop_name) do
+    dynamic([t], get_by_key(t, column_name, ^prop_name))
+  end
+
+  defp in_clause(value_expression, [_, _, clauses | _] = filter, values \\ nil) do
+    values = values || clauses
+
+    if case_sensitive?(filter) do
+      dynamic([t], ^value_expression in ^values)
+    else
+      values = values |> Enum.map(&String.downcase/1)
+      dynamic([t], fragment("lower(?)", ^value_expression) in ^values)
+    end
+  end
+
+  defp contains_clause(value_expression, [_, _, clauses | _] = filter) do
+    if case_sensitive?(filter) do
+      dynamic(
+        [x],
+        fragment("multiSearchAny(?, ?)", ^value_expression, ^clauses)
+      )
+    else
+      dynamic(
+        [x],
+        fragment("multiSearchAnyCaseInsensitive(?, ?)", ^value_expression, ^clauses)
+      )
+    end
+  end
+
+  defp contains_clause_no_ref(value_expression, [_, _, clauses | _] = filter) do
+    case_sensitive? = case_sensitive?(filter)
+
+    expression =
+      if case_sensitive? do
+        dynamic(
+          [x],
+          fragment("multiSearchAny(?, ?)", ^value_expression, ^clauses)
+        )
+      else
+        dynamic(
+          [x],
+          fragment("multiSearchAnyCaseInsensitive(?, ?)", ^value_expression, ^clauses)
+        )
+      end
+
+    if Enum.any?(clauses, &matches_no_ref?(&1, case_sensitive?)) do
+      dynamic([x], ^expression or fragment("? = ?", ^value_expression, ""))
+    else
+      expression
+    end
+  end
+
+  defp case_sensitive?([_, _, _, %{case_sensitive: false}]), do: false
+  defp case_sensitive?(_), do: true
+
+  @no_ref_downcase String.downcase(@no_ref)
+
+  defp matches_no_ref?(input, false) do
+    String.contains?(@no_ref_downcase, String.downcase(input))
+  end
+
+  defp matches_no_ref?(input, true) do
+    String.contains?(@no_ref, input)
+  end
 end

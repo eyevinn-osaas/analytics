@@ -7,8 +7,15 @@ defmodule Plausible.Teams.Membership do
 
   import Ecto.Changeset
 
+  @roles [:guest, :viewer, :editor, :admin, :owner, :billing]
+
+  @type t() :: %__MODULE__{}
+
+  @type role() :: unquote(Enum.reduce(@roles, &{:|, [], [&1, &2]}))
+
   schema "team_memberships" do
-    field :role, Ecto.Enum, values: [:guest, :viewer, :editor, :admin, :owner]
+    field :role, Ecto.Enum, values: @roles
+    field :is_autocreated, :boolean, default: false
 
     belongs_to :user, Plausible.Auth.User
     belongs_to :team, Plausible.Teams.Team
@@ -18,12 +25,13 @@ defmodule Plausible.Teams.Membership do
     timestamps()
   end
 
+  def roles(), do: @roles
+
   def changeset(team, user, role) do
     %__MODULE__{}
     |> change()
     |> put_change(:role, role)
     |> put_assoc(:team, team)
     |> put_assoc(:user, user)
-    |> unique_constraint(:user_id, name: :one_team_per_user)
   end
 end

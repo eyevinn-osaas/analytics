@@ -2,9 +2,8 @@ defmodule PlausibleWeb.Site.MembershipController do
   @moduledoc """
     This controller deals with user management via the UI in Site Settings -> People. It's important to enforce permissions in this controller.
 
-    Owner - Can manage users, can trigger a 'transfer ownership' request
-    Admin - Can manage users
-    Viewer - Can not access user management settings
+    Owner and Admin - Can manage users, can trigger a 'transfer ownership' request
+    Editor and Viewer - Can not access user management settings
     Anyone - Can accept invitations
 
     Everything else should be explicitly disallowed.
@@ -13,25 +12,21 @@ defmodule PlausibleWeb.Site.MembershipController do
   use PlausibleWeb, :controller
   use Plausible.Repo
   use Plausible
-  alias Plausible.Sites
-  alias Plausible.Site.{Membership, Memberships}
 
-  @only_owner_is_allowed_to [:transfer_ownership_form, :transfer_ownership]
+  alias Plausible.Teams
 
   plug PlausibleWeb.RequireAccountPlug
-  plug PlausibleWeb.Plugs.AuthorizeSiteAccess, [:owner] when action in @only_owner_is_allowed_to
 
-  plug PlausibleWeb.Plugs.AuthorizeSiteAccess,
-       [:owner, :admin] when action not in @only_owner_is_allowed_to
+  plug PlausibleWeb.Plugs.AuthorizeSiteAccess, [:owner, :admin]
 
   def invite_member_form(conn, _params) do
     site =
-      conn.assigns.current_user.id
-      |> Sites.get_for_user!(conn.assigns.site.domain)
-      |> Plausible.Repo.preload(:owner)
+      conn.assigns.current_user
+      |> Plausible.Sites.get_for_user!(conn.assigns.site.domain)
+      |> Plausible.Repo.preload(:owners)
 
-    limit = Plausible.Billing.Quota.Limits.team_member_limit(site.owner)
-    usage = Plausible.Billing.Quota.Usage.team_member_usage(site.owner)
+    limit = Teams.Billing.team_member_limit(site.team)
+    usage = Teams.Billing.team_member_usage(site.team)
     below_limit? = Plausible.Billing.Quota.below_limit?(usage, limit)
 
     render(
@@ -45,20 +40,25 @@ defmodule PlausibleWeb.Site.MembershipController do
   end
 
   def invite_member(conn, %{"email" => email, "role" => role}) do
-    site_domain = conn.assigns[:site].domain
+    site_domain = conn.assigns.site.domain
 
     site =
-      Sites.get_for_user!(conn.assigns[:current_user].id, site_domain)
-      |> Plausible.Repo.preload(:owner)
+      Plausible.Sites.get_for_user!(conn.assigns.current_user, site_domain)
+      |> Plausible.Repo.preload(:owners)
 
-    case Memberships.create_invitation(site, conn.assigns.current_user, email, role) do
+    case Teams.Invitations.InviteToSite.invite(
+           site,
+           conn.assigns.current_user,
+           email,
+           role
+         ) do
       {:ok, invitation} ->
         conn
         |> put_flash(
           :success,
           "#{email} has been invited to #{site_domain} as #{PlausibleWeb.SiteView.with_indefinite_article("#{invitation.role}")}"
         )
-        |> redirect(external: Routes.site_path(conn, :settings_people, site.domain))
+        |> redirect(to: Routes.site_path(conn, :settings_people, site.domain))
 
       {:error, :already_a_member} ->
         render(conn, "invite_member_form.html",
@@ -89,13 +89,15 @@ defmodule PlausibleWeb.Site.MembershipController do
 
         conn
         |> put_flash(:error, error_msg)
-        |> redirect(external: Routes.site_path(conn, :settings_people, site.domain))
+        |> redirect(to: Routes.site_path(conn, :settings_people, site.domain))
     end
   end
 
   def transfer_ownership_form(conn, _params) do
-    site_domain = conn.assigns[:site].domain
-    site = Sites.get_for_user!(conn.assigns[:current_user].id, site_domain)
+    site_domain = conn.assigns.site.domain
+
+    site =
+      Plausible.Sites.get_for_user!(conn.assigns.current_user, site_domain)
 
     render(
       conn,
@@ -106,21 +108,21 @@ defmodule PlausibleWeb.Site.MembershipController do
   end
 
   def transfer_ownership(conn, %{"email" => email}) do
-    site_domain = conn.assigns[:site].domain
-    site = Sites.get_for_user!(conn.assigns[:current_user].id, site_domain)
+    site_domain = conn.assigns.site.domain
 
-    case Memberships.create_invitation(site, conn.assigns.current_user, email, :owner) do
+    site =
+      Plausible.Sites.get_for_user!(conn.assigns.current_user, site_domain)
+
+    case Teams.Invitations.InviteToSite.invite(
+           site,
+           conn.assigns.current_user,
+           email,
+           :owner
+         ) do
       {:ok, _invitation} ->
         conn
         |> put_flash(:success, "Site transfer request has been sent to #{email}")
-        |> redirect(external: Routes.site_path(conn, :settings_people, site.domain))
-
-      {:error, :transfer_to_self} ->
-        conn
-        |> put_flash(:ttl, :timer.seconds(5))
-        |> put_flash(:error_title, "Transfer error")
-        |> put_flash(:error, "Can't transfer ownership to existing owner")
-        |> redirect(external: Routes.site_path(conn, :settings_people, site.domain))
+        |> redirect(to: Routes.site_path(conn, :settings_people, site.domain))
 
       {:error, changeset} ->
         errors = Plausible.ChangesetHelpers.traverse_errors(changeset)
@@ -135,7 +137,78 @@ defmodule PlausibleWeb.Site.MembershipController do
         |> put_flash(:ttl, :timer.seconds(5))
         |> put_flash(:error_title, "Transfer error")
         |> put_flash(:error, message)
-        |> redirect(external: Routes.site_path(conn, :settings_people, site.domain))
+        |> redirect(to: Routes.site_path(conn, :settings_people, site.domain))
+    end
+  end
+
+  def change_team_form(conn, _params) do
+    site_domain = conn.assigns.site.domain
+    user = conn.assigns.current_user
+
+    site =
+      Plausible.Sites.get_for_user!(user, site_domain)
+
+    render_change_team_form(conn, user, site)
+  end
+
+  defp render_change_team_form(conn, user, site, opts \\ []) do
+    transferable_teams =
+      user
+      |> Plausible.Teams.Users.teams(roles: [:owner, :admin])
+      |> Enum.reject(&(&1.id == site.team_id))
+      |> Enum.map(&{&1.name, &1.identifier})
+
+    render(
+      conn,
+      "change_team_form.html",
+      site: site,
+      skip_plausible_tracking: true,
+      transferable_teams: transferable_teams,
+      error: opts[:error]
+    )
+  end
+
+  def change_team(conn, %{"team_identifier" => identifier}) do
+    site_domain = conn.assigns.site.domain
+    user = conn.assigns.current_user
+
+    site =
+      Plausible.Sites.get_for_user!(user, site_domain)
+
+    destination_team =
+      Repo.one!(Teams.Users.teams_query(user, roles: [:admin, :owner], identifier: identifier))
+
+    case Teams.Sites.Transfer.change_team(
+           site,
+           conn.assigns.current_user,
+           destination_team
+         ) do
+      :ok ->
+        conn
+        |> put_flash(:success, "Site team was changed")
+        |> redirect(to: Routes.site_path(conn, :index, __team: identifier))
+
+      {:error, :no_plan} ->
+        conn
+        |> render_change_team_form(conn.assigns.current_user, site,
+          error:
+            "This team doesn't have a subscription. Please start a subscription for " <>
+              "the team first and then try moving the site again"
+        )
+
+      {:error, {:over_plan_limits, _}} ->
+        conn
+        |> render_change_team_form(conn.assigns.current_user, site,
+          error:
+            "This site's usage is over the limits of the team's subscription. " <>
+              "Please upgrade the team to an appropriate subscription and then try moving the site again"
+        )
+
+      {:error, _} ->
+        conn
+        |> render_change_team_form(conn.assigns.current_user, site,
+          error: "Sorry, this team cannot be used"
+        )
     end
   end
 
@@ -146,88 +219,48 @@ defmodule PlausibleWeb.Site.MembershipController do
     Owner - Can update anyone's role except for themselves. If they want to change their own role, they have to use the 'transfer ownership' feature.
     Admin - Can update anyone's role except for owners. Can downgrade their own access to 'viewer'. Can promote a viewer to admin.
   """
-  @role_mappings Membership
-                 |> Ecto.Enum.mappings(:role)
-                 |> Enum.map(fn {k, v} -> {v, k} end)
-                 |> Enum.into(%{})
+  def update_role_by_user(conn, %{"id" => user_id, "new_role" => new_role_str}) do
+    %{site: site, current_user: current_user, site_role: site_role} = conn.assigns
 
-  def update_role(conn, %{"id" => id, "new_role" => new_role_str}) do
-    %{site: site, current_user: current_user, current_user_role: current_user_role} = conn.assigns
+    case Teams.Memberships.update_role(
+           site,
+           user_id,
+           new_role_str,
+           current_user,
+           site_role
+         ) do
+      {:ok, guest_membership} ->
+        redirect_target =
+          if guest_membership.team_membership.user_id == current_user.id and
+               guest_membership.role == :viewer do
+            Routes.stats_path(conn, :stats, site.domain, [])
+          else
+            Routes.site_path(conn, :settings_people, site.domain)
+          end
 
-    membership = Repo.get!(Membership, id) |> Repo.preload(:user)
-    new_role = Map.fetch!(@role_mappings, new_role_str)
+        conn
+        |> put_flash(
+          :success,
+          "#{guest_membership.team_membership.user.name} is now #{PlausibleWeb.SiteView.with_indefinite_article(to_string(guest_membership.role))}"
+        )
+        |> redirect(to: redirect_target)
 
-    can_grant_role? =
-      if membership.user.id == current_user.id do
-        can_grant_role_to_self?(current_user_role, new_role)
-      else
-        can_grant_role_to_other?(current_user_role, new_role)
-      end
-
-    if can_grant_role? do
-      membership =
-        membership
-        |> Ecto.Changeset.change()
-        |> Membership.set_role(new_role)
-        |> Repo.update!()
-
-      Plausible.Teams.Memberships.update_role_sync(membership)
-
-      redirect_target =
-        if membership.user.id == current_user.id and new_role == :viewer do
-          "/#{URI.encode_www_form(site.domain)}"
-        else
-          Routes.site_path(conn, :settings_people, site.domain)
-        end
-
-      conn
-      |> put_flash(
-        :success,
-        "#{membership.user.name} is now #{PlausibleWeb.SiteView.with_indefinite_article(new_role_str)}"
-      )
-      |> redirect(external: redirect_target)
-    else
-      conn
-      |> put_flash(:error, "You are not allowed to grant the #{new_role} role")
-      |> redirect(external: Routes.site_path(conn, :settings_people, site.domain))
+      {:error, _} ->
+        conn
+        |> put_flash(:error, "You are not allowed to grant the #{new_role_str} role")
+        |> redirect(to: Routes.site_path(conn, :settings_people, site.domain))
     end
   end
 
-  defp can_grant_role_to_self?(:admin, :viewer), do: true
-  defp can_grant_role_to_self?(_, _), do: false
+  def remove_member_by_user(conn, %{"id" => user_id} = _params) do
+    site = conn.assigns.site
 
-  defp can_grant_role_to_other?(:owner, :admin), do: true
-  defp can_grant_role_to_other?(:owner, :viewer), do: true
-  defp can_grant_role_to_other?(:admin, :admin), do: true
-  defp can_grant_role_to_other?(:admin, :viewer), do: true
-  defp can_grant_role_to_other?(_, _), do: false
-
-  def remove_member(conn, %{"id" => id}) do
-    site = conn.assigns[:site]
-    site_id = site.id
-
-    membership_q =
-      from m in Membership,
-        where: m.id == ^id,
-        where: m.site_id == ^site_id,
-        inner_join: user in assoc(m, :user),
-        inner_join: site in assoc(m, :site),
-        preload: [user: user, site: site]
-
-    membership = Repo.one(membership_q)
-
-    if membership do
-      Repo.delete!(membership)
-
-      Plausible.Teams.Memberships.remove_sync(membership)
-
-      membership
-      |> PlausibleWeb.Email.site_member_removed()
-      |> Plausible.Mailer.send()
+    if user = Repo.get(Plausible.Auth.User, user_id) do
+      Teams.Memberships.remove(site, user)
 
       redirect_target =
-        if membership.user.id == conn.assigns[:current_user].id do
-          "/#{URI.encode_www_form(membership.site.domain)}"
+        if user_id == conn.assigns[:current_user].id do
+          Routes.stats_path(conn, :index, site.domain, [])
         else
           Routes.site_path(conn, :settings_people, site.domain)
         end
@@ -235,16 +268,16 @@ defmodule PlausibleWeb.Site.MembershipController do
       conn
       |> put_flash(
         :success,
-        "#{membership.user.name} has been removed from #{site.domain}"
+        "#{user.name} has been removed from #{site.domain}"
       )
-      |> redirect(external: redirect_target)
+      |> redirect(to: redirect_target)
     else
       conn
       |> put_flash(
-        :error,
-        "Failed to find membership to remove"
+        :success,
+        "User has been removed from #{site.domain}"
       )
-      |> redirect(external: Routes.site_path(conn, :settings_people, site.domain))
+      |> redirect(to: Routes.site_path(conn, :settings_people, site.domain))
     end
   end
 end

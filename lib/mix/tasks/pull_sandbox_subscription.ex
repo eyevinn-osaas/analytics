@@ -41,14 +41,12 @@ defmodule Mix.Tasks.PullSandboxSubscription do
           res = body["response"] |> List.first()
           user = Repo.get_by!(User, email: res["user_email"])
           {:ok, team} = Plausible.Teams.get_or_create(user)
-          Plausible.Teams.sync_team(user)
 
           subscription = %{
             paddle_subscription_id: res["subscription_id"] |> to_string(),
             paddle_plan_id: res["plan_id"] |> to_string(),
             cancel_url: res["cancel_url"],
             update_url: res["update_url"],
-            user_id: user.id,
             team_id: team.id,
             status: res["state"],
             last_bill_date: res["last_payment"]["date"],
@@ -60,7 +58,7 @@ defmodule Mix.Tasks.PullSandboxSubscription do
           Subscription.changeset(%Subscription{}, subscription)
           |> Repo.insert!()
 
-          Logger.info("Subscription created for user #{user.id} (#{user.email})")
+          Logger.notice("Subscription created for user #{user.id} (#{user.email})")
         else
           Logger.error(body["error"])
         end

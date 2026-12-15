@@ -5,8 +5,10 @@ defmodule Plausible.Factory do
 
   def team_factory do
     %Plausible.Teams.Team{
-      name: "My Team",
-      trial_expiry_date: Timex.today() |> Timex.shift(days: 30)
+      name: Plausible.Teams.default_name(),
+      trial_expiry_date: Date.utc_today() |> Date.shift(day: 30),
+      setup_complete: true,
+      setup_at: NaiveDateTime.utc_now()
     }
   end
 
@@ -33,6 +35,7 @@ defmodule Plausible.Factory do
 
   def guest_invitation_factory do
     %Plausible.Teams.GuestInvitation{
+      invitation_id: Nanoid.generate(),
       role: :editor,
       team_invitation: build(:team_invitation, role: :guest)
     }
@@ -52,7 +55,6 @@ defmodule Plausible.Factory do
       name: "Jane Smith",
       email: sequence(:email, &"email-#{&1}@example.com"),
       password_hash: Plausible.Auth.Password.hash(pw),
-      trial_expiry_date: Timex.today() |> Timex.shift(days: 30),
       email_verified: true
     }
 
@@ -77,30 +79,13 @@ defmodule Plausible.Factory do
     # The é exercises unicode support in domain names
     domain = sequence(:domain, &"é-#{&1}.example.com")
 
-    defined_memberships? =
-      Map.has_key?(attrs, :memberships) ||
-        Map.has_key?(attrs, :members) ||
-        Map.has_key?(attrs, :owner)
-
-    attrs =
-      if defined_memberships?,
-        do: attrs,
-        else: Map.put_new(attrs, :members, [build(:user)])
-
     site = %Plausible.Site{
       native_stats_start_at: ~N[2000-01-01 00:00:00],
       domain: domain,
-      timezone: "UTC"
+      timezone: "Etc/UTC"
     }
 
     merge_attributes(site, attrs)
-  end
-
-  def site_membership_factory do
-    %Plausible.Site.Membership{
-      user: build(:user),
-      role: :viewer
-    }
   end
 
   def site_import_factory do
@@ -109,7 +94,7 @@ defmodule Plausible.Factory do
     %Plausible.Imported.SiteImport{
       site: build(:site),
       imported_by: build(:user),
-      start_date: Date.add(today, -200),
+      start_date: ~D[2005-01-01],
       end_date: today,
       source: :universal_analytics,
       status: :completed,
@@ -129,20 +114,28 @@ defmodule Plausible.Factory do
       entry_page: "/",
       pageviews: 1,
       events: 1,
-      start: Timex.now(),
-      timestamp: Timex.now(),
+      start: DateTime.utc_now(),
+      timestamp: DateTime.utc_now(),
       is_bounce: false
     }
   end
 
-  def pageview_factory do
-    Map.put(event_factory(), :name, "pageview")
+  def pageview_factory(attrs) do
+    Map.put(event_factory(attrs), :name, "pageview")
   end
 
-  def event_factory do
+  def engagement_factory(attrs) do
+    Map.put(event_factory(attrs), :name, "engagement")
+  end
+
+  def event_factory(attrs) do
+    if Map.get(attrs, :acquisition_channel) do
+      raise "Acquisition channel cannot be written directly since it's a materialized column."
+    end
+
     hostname = sequence(:domain, &"example-#{&1}.com")
 
-    %Plausible.ClickhouseEventV2{
+    event = %Plausible.ClickhouseEventV2{
       hostname: hostname,
       site_id: Enum.random(1000..10_000),
       pathname: "/",
@@ -150,6 +143,10 @@ defmodule Plausible.Factory do
       user_id: SipHash.hash!(hash_key(), Ecto.UUID.generate()),
       session_id: SipHash.hash!(hash_key(), Ecto.UUID.generate())
     }
+
+    event
+    |> merge_attributes(attrs)
+    |> evaluate_lazy_attributes()
   end
 
   def goal_factory(attrs) do
@@ -188,10 +185,14 @@ defmodule Plausible.Factory do
       update_url: "cancel.com",
       status: Subscription.Status.active(),
       next_bill_amount: "6.00",
-      next_bill_date: Timex.today(),
-      last_bill_date: Timex.today(),
+      next_bill_date: Date.utc_today(),
+      last_bill_date: Date.utc_today(),
       currency_code: "USD"
     }
+  end
+
+  def starter_subscription_factory do
+    build(:subscription, paddle_plan_id: "910413")
   end
 
   def growth_subscription_factory do
@@ -218,7 +219,7 @@ defmodule Plausible.Factory do
       email: sequence(:google_auth_email, &"email-#{&1}@example.com"),
       refresh_token: "123",
       access_token: "123",
-      expires: Timex.now() |> Timex.shift(days: 1)
+      expires: DateTime.utc_now() |> DateTime.shift(day: 1)
     }
   end
 
@@ -231,17 +232,12 @@ defmodule Plausible.Factory do
   end
 
   def shared_link_factory do
-    %Plausible.Site.SharedLink{
-      name: "Link name",
-      slug: Nanoid.generate()
-    }
-  end
+    slug = Nanoid.generate()
+    name = "Link - #{slug}"
 
-  def invitation_factory do
-    %Plausible.Auth.Invitation{
-      invitation_id: Nanoid.generate(),
-      email: sequence(:email, &"email-#{&1}@example.com"),
-      role: :admin
+    %Plausible.Site.SharedLink{
+      name: name,
+      slug: slug
     }
   end
 
@@ -259,7 +255,7 @@ defmodule Plausible.Factory do
   def imported_visitors_factory do
     %{
       table: "imported_visitors",
-      date: Timex.today(),
+      date: Date.utc_today(),
       visitors: 1,
       pageviews: 1,
       bounces: 0,
@@ -271,7 +267,7 @@ defmodule Plausible.Factory do
   def imported_sources_factory do
     %{
       table: "imported_sources",
-      date: Timex.today(),
+      date: Date.utc_today(),
       source: "",
       visitors: 1,
       visits: 1,
@@ -283,19 +279,20 @@ defmodule Plausible.Factory do
   def imported_pages_factory do
     %{
       table: "imported_pages",
-      date: Timex.today(),
+      date: Date.utc_today(),
       page: "",
       visitors: 1,
       pageviews: 1,
       exits: 0,
-      time_on_page: 10
+      total_time_on_page: 10,
+      total_time_on_page_visits: 1
     }
   end
 
   def imported_entry_pages_factory do
     %{
       table: "imported_entry_pages",
-      date: Timex.today(),
+      date: Date.utc_today(),
       entry_page: "",
       visitors: 1,
       entrances: 1,
@@ -307,7 +304,7 @@ defmodule Plausible.Factory do
   def imported_exit_pages_factory do
     %{
       table: "imported_exit_pages",
-      date: Timex.today(),
+      date: Date.utc_today(),
       exit_page: "",
       visitors: 1,
       exits: 1
@@ -317,7 +314,7 @@ defmodule Plausible.Factory do
   def imported_custom_events_factory do
     %{
       table: "imported_custom_events",
-      date: Timex.today(),
+      date: Date.utc_today(),
       name: "",
       link_url: "",
       visitors: 1,
@@ -328,7 +325,7 @@ defmodule Plausible.Factory do
   def imported_locations_factory do
     %{
       table: "imported_locations",
-      date: Timex.today(),
+      date: Date.utc_today(),
       country: "",
       region: "",
       city: 0,
@@ -342,7 +339,7 @@ defmodule Plausible.Factory do
   def imported_devices_factory do
     %{
       table: "imported_devices",
-      date: Timex.today(),
+      date: Date.utc_today(),
       device: "",
       visitors: 1,
       visits: 1,
@@ -354,7 +351,7 @@ defmodule Plausible.Factory do
   def imported_browsers_factory do
     %{
       table: "imported_browsers",
-      date: Timex.today(),
+      date: Date.utc_today(),
       browser: "",
       visitors: 1,
       visits: 1,
@@ -366,7 +363,7 @@ defmodule Plausible.Factory do
   def imported_operating_systems_factory do
     %{
       table: "imported_operating_systems",
-      date: Timex.today(),
+      date: Date.utc_today(),
       operating_system: "",
       visitors: 1,
       visits: 1,
@@ -386,6 +383,12 @@ defmodule Plausible.Factory do
   def country_rule_factory do
     %Plausible.Shield.CountryRule{
       added_by: "Mr Seed <user@plausible.test>"
+    }
+  end
+
+  def segment_factory do
+    %Plausible.Segments.Segment{
+      segment_data: %{"filters" => [["is", "visit:entry_page", ["/blog"]]]}
     }
   end
 

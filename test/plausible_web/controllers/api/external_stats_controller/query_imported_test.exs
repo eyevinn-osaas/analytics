@@ -3,7 +3,17 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
 
   @user_id Enum.random(1000..9999)
 
-  setup [:create_user, :create_new_site, :create_api_key, :use_api_key]
+  @unsupported_interval_warning Plausible.Stats.QueryResult.imports_warnings().unsupported_interval
+  @unsupported_query_warning Plausible.Stats.QueryResult.imports_warnings().unsupported_query
+
+  def unsupported_query_warning(), do: @unsupported_query_warning
+
+  @no_imported_scroll_depth_metric_warning %{
+    "code" => "no_imported_scroll_depth",
+    "warning" => "No imports with scroll depth data were found"
+  }
+
+  setup [:create_user, :create_site, :create_api_key, :use_api_key]
 
   describe "aggregation with imported data" do
     setup :create_site_import
@@ -34,6 +44,301 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
       assert json_response(conn2, 200)["meta"]["imports_included"]
       refute json_response(conn2, 200)["meta"]["imports_warning"]
     end
+
+    test "filters correctly with 'is' operator", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      populate_stats(site, site_import.id, [
+        build(:pageview, pathname: "/blog", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/blog", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/blog/post/1", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/about", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:imported_pages,
+          page: "/blog",
+          pageviews: 5,
+          visitors: 3,
+          date: ~D[2023-01-01]
+        ),
+        build(:imported_pages,
+          page: "/blog/post/1",
+          pageviews: 2,
+          visitors: 2,
+          date: ~D[2023-01-01]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "pageviews"],
+          "filters" => [
+            ["is", "event:page", ["/blog"]]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [5, 7], "dimensions" => []}
+             ]
+    end
+
+    test "filters correctly with 'is' operator (case insensitive)", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      populate_stats(site, site_import.id, [
+        build(:pageview, pathname: "/BLOG", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/blog", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/blog/post/1", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/about", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:imported_pages,
+          page: "/BLOG",
+          pageviews: 5,
+          visitors: 3,
+          date: ~D[2023-01-01]
+        ),
+        build(:imported_pages,
+          page: "/blog/post/1",
+          pageviews: 2,
+          visitors: 2,
+          date: ~D[2023-01-01]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "pageviews"],
+          "filters" => [
+            ["is", "event:page", ["/blOG"], %{"case_sensitive" => false}]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [5, 7], "dimensions" => []}
+             ]
+    end
+
+    test "filters correctly with 'contains' operator", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      populate_stats(site, site_import.id, [
+        build(:pageview, pathname: "/blog", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/blog/post/1", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/blog/post/2", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/about", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:imported_pages,
+          page: "/blog",
+          pageviews: 5,
+          visitors: 3,
+          date: ~D[2023-01-01]
+        ),
+        build(:imported_pages,
+          page: "/blog/post/1",
+          pageviews: 2,
+          visitors: 2,
+          date: ~D[2023-01-01]
+        ),
+        build(:imported_pages,
+          page: "/blog/POST/2",
+          pageviews: 3,
+          visitors: 1,
+          date: ~D[2023-01-01]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "pageviews"],
+          "filters" => [
+            ["contains", "event:page", ["blog/post"]]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [4, 4], "dimensions" => []}
+             ]
+    end
+
+    test "filters correctly with 'contains' operator (case insensitive)", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      populate_stats(site, site_import.id, [
+        build(:pageview, pathname: "/BLOG/post/1", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/blog/POST/2", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:pageview, pathname: "/about", timestamp: ~N[2023-01-01 00:00:00]),
+        build(:imported_pages,
+          page: "/BLOG/POST/1",
+          pageviews: 5,
+          visitors: 3,
+          date: ~D[2023-01-01]
+        ),
+        build(:imported_pages,
+          page: "/blog/post/2",
+          pageviews: 2,
+          visitors: 2,
+          date: ~D[2023-01-01]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "pageviews"],
+          "filters" => [
+            ["contains", "event:page", ["blog/POST"], %{"case_sensitive" => false}]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"metrics" => [7, 9], "dimensions" => []}
+             ]
+    end
+
+    test "aggregates custom event goals with 'is' and 'contains' operators", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      insert(:goal, event_name: "Purchase", site: site)
+
+      populate_stats(site, site_import.id, [
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2023-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2023-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2023-01-01 00:00:00]
+        ),
+        build(:imported_custom_events,
+          name: "Purchase",
+          visitors: 3,
+          events: 5,
+          date: ~D[2023-01-01]
+        ),
+        build(:imported_custom_events,
+          name: "Signup",
+          visitors: 2,
+          events: 2,
+          date: ~D[2023-01-01]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "events"],
+          "filters" => [
+            ["is", "event:goal", ["Purchase"]]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [5, 7]}
+             ]
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "events"],
+          "filters" => [
+            ["contains", "event:goal", ["Purch", "sign"]]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [5, 7]}
+             ]
+    end
+
+    test "aggregates custom event goals with 'is' and 'contains' operators (case insensitive)", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      insert(:goal, event_name: "Purchase", site: site)
+
+      populate_stats(site, site_import.id, [
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2023-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Purchase",
+          timestamp: ~N[2023-01-01 00:00:00]
+        ),
+        build(:event,
+          name: "Signup",
+          timestamp: ~N[2023-01-01 00:00:00]
+        ),
+        build(:imported_custom_events,
+          name: "Purchase",
+          visitors: 3,
+          events: 5,
+          date: ~D[2023-01-01]
+        ),
+        build(:imported_custom_events,
+          name: "Signup",
+          visitors: 2,
+          events: 2,
+          date: ~D[2023-01-01]
+        )
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "events"],
+          "filters" => [
+            ["is", "event:goal", ["purchase"], %{"case_sensitive" => false}]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [5, 7]}
+             ]
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "date_range" => "all",
+          "metrics" => ["visitors", "events"],
+          "filters" => [
+            ["contains", "event:goal", ["PURCH"], %{"case_sensitive" => false}]
+          ],
+          "include" => %{"imports" => true}
+        })
+
+      assert json_response(conn, 200)["results"] == [
+               %{"dimensions" => [], "metrics" => [5, 7]}
+             ]
+    end
   end
 
   test "breaks down all metrics by visit:referrer with imported data", %{conn: conn, site: site} do
@@ -41,7 +346,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
       insert(:site_import,
         site: site,
         start_date: ~D[2005-01-01],
-        end_date: Timex.today(),
+        end_date: Date.utc_today(),
         source: :universal_analytics
       )
 
@@ -98,7 +403,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
       insert(:site_import,
         site: site,
         start_date: ~D[2005-01-01],
-        end_date: Timex.today(),
+        end_date: Date.utc_today(),
         source: :universal_analytics
       )
 
@@ -157,7 +462,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
       insert(:site_import,
         site: site,
         start_date: ~D[2005-01-01],
-        end_date: Timex.today(),
+        end_date: Date.utc_today(),
         source: :universal_analytics
       )
 
@@ -378,7 +683,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
                breakdown_and_first.("visit:source")
     end
 
-    for goal_name <- Plausible.Imported.goals_with_url() do
+    for goal_name <- Plausible.Goals.SystemGoals.goals_with_url() do
       test "returns url breakdown for #{goal_name} goal", %{conn: conn, site: site} do
         insert(:goal, event_name: unquote(goal_name), site: site)
         site_import = insert(:site_import, site: site)
@@ -431,7 +736,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
       end
     end
 
-    for goal_name <- Plausible.Imported.goals_with_path() do
+    for goal_name <- Plausible.Goals.SystemGoals.goals_with_path() do
       test "returns path breakdown for #{goal_name} goal", %{conn: conn, site: site} do
         insert(:goal, event_name: unquote(goal_name), site: site)
         site_import = insert(:site_import, site: site)
@@ -585,8 +890,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
       refute json_response(conn, 200)["meta"]["imports_included"]
       assert json_response(conn, 200)["meta"]["imports_skip_reason"] == "unsupported_interval"
 
-      assert json_response(conn, 200)["meta"]["imports_warning"] =~
-               "Imported stats are not included because the time dimension (i.e. the interval) is too short."
+      assert json_response(conn, 200)["meta"]["imports_warning"] == @unsupported_interval_warning
     end
 
     test "adds a warning when query params are not supported for imported data", %{
@@ -625,8 +929,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
       refute json_response(conn, 200)["meta"]["imports_included"]
       assert json_response(conn, 200)["meta"]["imports_skip_reason"] == "unsupported_query"
 
-      assert json_response(conn, 200)["meta"]["imports_warning"] =~
-               "Imported stats are not included in the results because query parameters are not supported."
+      assert json_response(conn, 200)["meta"]["imports_warning"] == @unsupported_query_warning
     end
 
     test "does not add a warning when there are no site imports", %{conn: conn, site: site} do
@@ -757,7 +1060,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
              } = json_response(conn, 200)
 
       refute json_response(conn, 200)["meta"]["imports_included"]
-      assert meta["imports_warning"] =~ "Imported stats are not included in the results"
+      assert meta["imports_warning"] == @unsupported_query_warning
     end
 
     test "imported country, region and city data",
@@ -926,6 +1229,378 @@ defmodule PlausibleWeb.Api.ExternalStatsController.QueryImportedTest do
                %{"dimensions" => ["London", "United Kingdom"], "metrics" => [34]},
                %{"dimensions" => ["Tallinn", "Estonia"], "metrics" => [3]},
                %{"dimensions" => ["Kärdla", "Estonia"], "metrics" => [2]}
+             ]
+    end
+
+    test "page breakdown with paginate_optimization (ideal case)", %{
+      conn: conn,
+      site: site
+    } do
+      site_import = insert(:site_import, site: site)
+
+      populate_stats(
+        site,
+        site_import.id,
+        [
+          build(:pageview, pathname: "/99", timestamp: ~N[2021-01-01 00:00:00])
+        ] ++
+          Enum.map(1..100, fn i ->
+            build(:imported_pages, page: "/#{i}", pageviews: 1, visitors: 1, date: ~D[2021-01-01])
+          end)
+      )
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["pageviews"],
+          "date_range" => "all",
+          "dimensions" => ["event:page"],
+          "include" => %{"imports" => true},
+          "pagination" => %{"limit" => 1}
+        })
+
+      assert json_response(conn, 200)["results"] == [%{"dimensions" => ["/99"], "metrics" => [2]}]
+    end
+
+    test "page breakdown with paginate_optimization (lossy case)", %{
+      conn: conn,
+      site: site
+    } do
+      site_import = insert(:site_import, site: site)
+
+      populate_stats(
+        site,
+        site_import.id,
+        [
+          build(:pageview, pathname: "/99", timestamp: ~N[2021-01-01 00:00:00])
+        ] ++
+          Enum.map(1..200, fn i ->
+            build(:imported_pages, page: "/#{i}", pageviews: 1, visitors: 1, date: ~D[2021-01-01])
+          end)
+      )
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["pageviews"],
+          "date_range" => "all",
+          "dimensions" => ["event:page"],
+          "include" => %{"imports" => true},
+          "pagination" => %{"limit" => 1}
+        })
+
+      [%{"dimensions" => ["/99"], "metrics" => [pageviews]}] = json_response(conn, 200)["results"]
+
+      # This is non-deterministic since /99 might not be in the top N items of imported pages subquery.
+      assert pageviews in 1..2
+    end
+  end
+
+  describe "scroll depth metric warnings" do
+    test "returns warning when a site_import without scroll depth is in queried range", %{
+      conn: conn,
+      site: site
+    } do
+      site_import =
+        insert(:site_import, site: site, start_date: ~D[2021-02-01], end_date: ~D[2021-02-28])
+
+      populate_stats(site, site_import.id, [
+        build(:pageview, user_id: 123, pathname: "/", timestamp: ~N[2021-02-01 00:00:00]),
+        build(:engagement,
+          user_id: 123,
+          pathname: "/",
+          timestamp: ~N[2021-02-01 00:01:00],
+          scroll_depth: 70
+        ),
+        build(:imported_pages, page: "/", date: ~D[2021-02-01]),
+        build(:imported_pages, page: "/", date: ~D[2021-02-28])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "scroll_depth"],
+          "date_range" => "all",
+          "filters" => [["is", "event:page", ["/"]]],
+          "include" => %{"imports" => true}
+        })
+
+      assert %{"results" => results, "meta" => meta} = json_response(conn, 200)
+
+      assert results == [%{"dimensions" => [], "metrics" => [3, 70]}]
+
+      assert meta["imports_included"] == true
+
+      assert meta["metric_warnings"] == %{
+               "scroll_depth" => @no_imported_scroll_depth_metric_warning
+             }
+    end
+
+    test "does not return warning when imports requested but rejected", %{
+      conn: conn,
+      site: site
+    } do
+      site_import =
+        insert(:site_import, site: site, start_date: ~D[2021-02-01], end_date: ~D[2021-02-28])
+
+      populate_stats(site, site_import.id, [
+        build(:pageview, user_id: 123, pathname: "/", timestamp: ~N[2021-02-01 00:00:00]),
+        build(:engagement,
+          user_id: 123,
+          pathname: "/",
+          timestamp: ~N[2021-02-01 00:01:00],
+          scroll_depth: 70
+        ),
+        build(:imported_pages, page: "/", date: ~D[2021-02-01]),
+        build(:imported_pages, page: "/", date: ~D[2021-02-28])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "scroll_depth"],
+          "date_range" => "all",
+          "filters" => [["is", "event:page", ["/"]], ["is_not", "visit:browser", ["abc"]]],
+          "include" => %{"imports" => true}
+        })
+
+      assert %{"results" => results, "meta" => meta} = json_response(conn, 200)
+
+      assert results == [%{"dimensions" => [], "metrics" => [1, 70]}]
+
+      refute meta["imports_included"]
+      refute meta["metric_warnings"]["scroll_depth"]
+    end
+
+    test "does not return warning when imports without scroll depth exist but outside the queried range",
+         %{
+           conn: conn,
+           site: site
+         } do
+      site_import =
+        insert(:site_import,
+          site: site,
+          start_date: ~D[2021-02-01],
+          end_date: ~D[2021-02-28]
+        )
+
+      populate_stats(site, site_import.id, [
+        build(:imported_pages, page: "/", date: ~D[2021-02-01]),
+        build(:imported_pages, page: "/", date: ~D[2021-02-28])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "scroll_depth"],
+          "date_range" => ["2022-01-01", "2022-01-31"],
+          "dimensions" => ["event:page"],
+          "include" => %{"imports" => true}
+        })
+
+      assert %{"results" => [], "meta" => meta} = json_response(conn, 200)
+
+      refute meta["imports_included"]
+      refute meta["metric_warnings"]["scroll_depth"]
+    end
+
+    test "does not return warning when imported scroll depth exists", %{
+      conn: conn,
+      site: site
+    } do
+      site_import =
+        insert(:site_import,
+          site: site,
+          start_date: ~D[2021-02-01],
+          end_date: ~D[2021-02-28],
+          has_scroll_depth: true
+        )
+
+      populate_stats(site, site_import.id, [
+        build(:pageview, user_id: 123, pathname: "/", timestamp: ~N[2021-02-01 00:00:00]),
+        build(:engagement,
+          user_id: 123,
+          pathname: "/",
+          timestamp: ~N[2021-02-01 00:01:00],
+          scroll_depth: 70
+        ),
+        build(:imported_pages,
+          page: "/",
+          date: ~D[2021-02-01],
+          total_scroll_depth: 80,
+          total_scroll_depth_visits: 1
+        ),
+        build(:imported_pages, page: "/", date: ~D[2021-02-28])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "scroll_depth"],
+          "date_range" => "all",
+          "filters" => [["is", "event:page", ["/"]]],
+          "include" => %{"imports" => true}
+        })
+
+      assert %{"results" => results, "meta" => meta} = json_response(conn, 200)
+
+      assert results == [%{"dimensions" => [], "metrics" => [3, 75]}]
+
+      assert meta["imports_included"]
+      refute meta["metric_warnings"]["scroll_depth"]
+    end
+  end
+
+  describe "page scroll goals" do
+    setup :create_site_import
+
+    test "rejects imported data with warning when page scroll goal is filtered by", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      insert(:goal,
+        site: site,
+        page_path: "/blog",
+        scroll_threshold: 50,
+        display_name: "Scroll /blog 50"
+      )
+
+      insert(:goal, site: site, page_path: "/blog**")
+
+      populate_stats(site, site_import.id, [
+        build(:pageview,
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:engagement,
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 50
+        ),
+        build(:imported_pages, page: "/blog", date: ~D[2021-01-01])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "events", "conversion_rate"],
+          "date_range" => "all",
+          "filters" => [["is", "event:goal", ["Scroll /blog 50"]]],
+          "include" => %{"imports" => true}
+        })
+
+      assert %{
+               "results" => results,
+               "meta" => %{
+                 "imports_included" => false,
+                 "imports_skip_reason" => "unsupported_query",
+                 "imports_warning" => @unsupported_query_warning
+               }
+             } = json_response(conn, 200)
+
+      assert results == [%{"dimensions" => [], "metrics" => [1, nil, 100.0]}]
+    end
+
+    test "rejects imported data with warning when page scroll goal is filtered by (IN filter)", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      insert(:goal,
+        site: site,
+        page_path: "/blog",
+        scroll_threshold: 50,
+        display_name: "Scroll /blog 50"
+      )
+
+      insert(:goal, site: site, page_path: "/blog**")
+
+      populate_stats(site, site_import.id, [
+        build(:pageview,
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:engagement,
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 50
+        ),
+        build(:imported_pages, page: "/blog", date: ~D[2021-01-01])
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "events", "conversion_rate"],
+          "date_range" => "all",
+          "filters" => [["is", "event:goal", ["Scroll /blog 50", "Visit /blog**"]]],
+          "include" => %{"imports" => true}
+        })
+
+      assert %{
+               "results" => results,
+               "meta" => %{
+                 "imports_included" => false,
+                 "imports_skip_reason" => "unsupported_query",
+                 "imports_warning" => @unsupported_query_warning
+               }
+             } = json_response(conn, 200)
+
+      assert results == [%{"dimensions" => [], "metrics" => [1, nil, 100.0]}]
+    end
+
+    test "ignores imported data for page scroll goal conversions in goal breakdown", %{
+      conn: conn,
+      site: site,
+      site_import: site_import
+    } do
+      insert(:goal,
+        site: site,
+        page_path: "/blog",
+        scroll_threshold: 50,
+        display_name: "Scroll /blog 50"
+      )
+
+      insert(:goal, site: site, page_path: "/blog**")
+
+      populate_stats(site, site_import.id, [
+        build(:pageview,
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:00]
+        ),
+        build(:engagement,
+          user_id: 12,
+          pathname: "/blog",
+          timestamp: ~N[2021-01-01 00:00:10],
+          scroll_depth: 50
+        ),
+        build(:imported_pages, page: "/blog"),
+        build(:imported_visitors)
+      ])
+
+      conn =
+        post(conn, "/api/v2/query", %{
+          "site_id" => site.domain,
+          "metrics" => ["visitors", "events", "conversion_rate"],
+          "date_range" => "all",
+          "include" => %{"imports" => true},
+          "dimensions" => ["event:goal"]
+        })
+
+      assert %{
+               "results" => results,
+               "meta" => %{"imports_included" => true}
+             } = json_response(conn, 200)
+
+      assert results == [
+               %{"dimensions" => ["Visit /blog**"], "metrics" => [2, 2, 100.0]},
+               %{"dimensions" => ["Scroll /blog 50"], "metrics" => [1, nil, 50.0]}
              ]
     end
   end

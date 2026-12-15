@@ -7,7 +7,7 @@ defmodule Plausible.Stats.Interval do
   `week`, and `month`.
   """
 
-  alias Plausible.Stats.DateTimeRange
+  alias Plausible.Stats.{DateTimeRange, Query}
 
   @type t() :: String.t()
   @type(opt() :: {:site, Plausible.Site.t()} | {:from, Date.t()}, {:to, Date.t()})
@@ -23,26 +23,18 @@ defmodule Plausible.Stats.Interval do
     interval in @intervals
   end
 
-  @spec default_for_period(period()) :: t()
+  @spec default_for_query(Query.t()) :: t()
   @doc """
-  Returns the suggested interval for the given time period.
+  Returns the suggested interval (i.e. the time dimension) for the given query.
   """
-  def default_for_period(period) do
-    case period do
-      period when period in ["realtime", "30m"] -> "minute"
-      "day" -> "hour"
-      period when period in ["custom", "7d", "30d", "month"] -> "day"
-      period when period in ["6mo", "12mo", "year"] -> "month"
-    end
-  end
+  def default_for_query(query)
 
-  @spec default_for_date_range(DateTimeRange.t()) :: t()
-  @doc """
-  Returns the suggested interval for the given `DateTimeRange` struct.
-  """
-  def default_for_date_range(%DateTimeRange{first: first, last: last}) do
+  def default_for_query(%Query{
+        input_date_range: :all,
+        utc_time_range: %DateTimeRange{first: first, last: last}
+      }) do
     cond do
-      Timex.diff(last, first, :months) > 0 ->
+      Plausible.Times.diff(last, first, :month) > 0 ->
         "month"
 
       DateTime.diff(last, first, :day) > 0 ->
@@ -53,12 +45,25 @@ defmodule Plausible.Stats.Interval do
     end
   end
 
+  def default_for_query(%Query{} = query) do
+    case query.input_date_range do
+      period when period in [:realtime, :realtime_30m] -> "minute"
+      :day -> "hour"
+      {:last_n_days, _} -> "day"
+      period when period in [:custom, :month] -> "day"
+      {:last_n_months, _} -> "month"
+      :year -> "month"
+    end
+  end
+
   @valid_by_period %{
     "realtime" => ["minute"],
     "day" => ["minute", "hour"],
     "7d" => ["hour", "day"],
-    "month" => ["day", "week"],
+    "28d" => ["day", "week"],
     "30d" => ["day", "week"],
+    "91d" => ["day", "week", "month"],
+    "month" => ["day", "week"],
     "6mo" => ["day", "week", "month"],
     "12mo" => ["day", "week", "month"],
     "year" => ["day", "week", "month"],
@@ -73,7 +78,7 @@ defmodule Plausible.Stats.Interval do
     table =
       with %Date{} = from <- Keyword.get(opts, :from),
            %Date{} = to <- Keyword.get(opts, :to),
-           true <- abs(Timex.diff(from, to, :months)) > 12 do
+           true <- abs(Plausible.Times.diff(from, to, :month)) > 12 do
         Map.replace(@valid_by_period, "custom", ["week", "month"])
       else
         _ ->
@@ -81,7 +86,7 @@ defmodule Plausible.Stats.Interval do
       end
 
     with %Date{} = stats_start <- Plausible.Sites.stats_start_date(site),
-         true <- abs(Timex.diff(Date.utc_today(), stats_start, :months)) > 12 do
+         true <- abs(Plausible.Times.diff(Date.utc_today(), stats_start, :month)) > 12 do
       Map.replace(table, "all", ["week", "month"])
     else
       _ ->

@@ -4,7 +4,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
   use Plausible.Repo
 
   import Mox
-  import Plausible.Test.Support.HTML
+
   import Ecto.Query
 
   require Plausible.Billing.Subscription.Status
@@ -23,7 +23,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "shows subscription", %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: "558018", user: user)
+      subscribe_to_plan(user, "558018")
       conn = get(conn, Routes.settings_path(conn, :subscription))
       assert html_response(conn, 200) =~ "10k pageviews"
       assert html_response(conn, 200) =~ "monthly billing"
@@ -31,7 +31,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "shows yearly subscription", %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: "590752", user: user)
+      subscribe_to_plan(user, "590752")
       conn = get(conn, Routes.settings_path(conn, :subscription))
       assert html_response(conn, 200) =~ "100k pageviews"
       assert html_response(conn, 200) =~ "yearly billing"
@@ -39,7 +39,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "shows free subscription", %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: "free_10k", user: user)
+      subscribe_to_plan(user, "free_10k")
       conn = get(conn, Routes.settings_path(conn, :subscription))
       assert html_response(conn, 200) =~ "10k pageviews"
       assert html_response(conn, 200) =~ "N/A billing"
@@ -47,8 +47,6 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "shows enterprise plan subscription", %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: "123", user: user)
-
       configure_enterprise_plan(user)
 
       conn = get(conn, Routes.settings_path(conn, :subscription))
@@ -61,19 +59,14 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      insert(:subscription,
-        paddle_plan_id: @configured_enterprise_plan_paddle_plan_id,
-        user: user
-      )
-
-      insert(:enterprise_plan,
-        paddle_plan_id: "1234",
-        user: user,
-        monthly_pageview_limit: 10_000_000,
-        billing_interval: :yearly
-      )
-
       configure_enterprise_plan(user)
+
+      subscribe_to_enterprise_plan(user,
+        paddle_plan_id: "1234",
+        monthly_pageview_limit: 10_000_000,
+        billing_interval: :yearly,
+        subscription?: false
+      )
 
       conn = get(conn, Routes.settings_path(conn, :subscription))
       assert html_response(conn, 200) =~ "20M pageviews"
@@ -102,7 +95,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      insert(:subscription, paddle_plan_id: @v3_plan_id, user: user)
+      subscribe_to_plan(user, @v3_plan_id)
 
       doc =
         conn
@@ -122,13 +115,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      configure_enterprise_plan(user)
-
-      insert(:subscription,
-        user: user,
-        status: Subscription.Status.past_due(),
-        paddle_plan_id: @configured_enterprise_plan_paddle_plan_id
-      )
+      configure_enterprise_plan(user, subscription: [status: Subscription.Status.past_due()])
 
       doc =
         conn
@@ -142,13 +129,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      configure_enterprise_plan(user)
-
-      insert(:subscription,
-        user: user,
-        status: Subscription.Status.paused(),
-        paddle_plan_id: @configured_enterprise_plan_paddle_plan_id
-      )
+      configure_enterprise_plan(user, subscription: [status: Subscription.Status.paused()])
 
       doc =
         conn
@@ -161,7 +142,12 @@ defmodule PlausibleWeb.SettingsControllerTest do
     @tag :ee_only
     test "renders two links to '/billing/choose-plan' with the text 'Upgrade' for a configured enterprise plan",
          %{conn: conn, user: user} do
-      configure_enterprise_plan(user)
+      subscribe_to_enterprise_plan(user,
+        paddle_plan_id: @configured_enterprise_plan_paddle_plan_id,
+        monthly_pageview_limit: 20_000_000,
+        billing_interval: :yearly,
+        subscription?: false
+      )
 
       doc =
         conn
@@ -185,8 +171,6 @@ defmodule PlausibleWeb.SettingsControllerTest do
     @tag :ee_only
     test "links to '/billing/choose-plan' with the text 'Change plan' for a configured enterprise plan with an existing subscription + renders cancel button",
          %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: @v3_plan_id, user: user)
-
       configure_enterprise_plan(user)
 
       doc =
@@ -207,9 +191,9 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "renders cancelled subscription notice", %{conn: conn, user: user} do
-      insert(:subscription,
-        paddle_plan_id: @v4_plan_id,
-        user: user,
+      subscribe_to_plan(
+        user,
+        @v4_plan_id,
         status: :deleted,
         next_bill_date: ~D[2023-01-01]
       )
@@ -220,8 +204,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
         |> html_response(200)
         |> text_of_element("#global-subscription-cancelled-notice")
 
-      assert notice_text =~ "Subscription cancelled"
-      assert notice_text =~ "Upgrade your subscription to get access to your stats again"
+      refute notice_text =~ Plausible.Billing.subscription_cancelled_notice_title()
     end
 
     @tag :ee_only
@@ -229,11 +212,9 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      insert(:subscription,
-        paddle_plan_id: @v4_plan_id,
-        user: user,
+      subscribe_to_plan(user, @v4_plan_id,
         status: :deleted,
-        next_bill_date: Timex.shift(Timex.today(), days: 10)
+        next_bill_date: Date.shift(Date.utc_today(), day: 10)
       )
 
       notice_text =
@@ -252,11 +233,11 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      insert(:subscription,
-        paddle_plan_id: @v3_plan_id,
-        user: user,
+      subscribe_to_plan(
+        user,
+        @v3_plan_id,
         status: :deleted,
-        next_bill_date: Timex.shift(Timex.today(), days: 10)
+        next_bill_date: Date.shift(Date.utc_today(), day: 10)
       )
 
       notice_text =
@@ -274,7 +255,9 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     test "does not show invoice section for a user with no subscription", %{conn: conn} do
       conn = get(conn, Routes.settings_path(conn, :invoices))
-      assert html_response(conn, 200) =~ "No invoices issued yet"
+
+      assert html_response(conn, 200) =~
+               "Your invoice will be created once you upgrade to a subscription"
     end
 
     @tag :ee_only
@@ -282,23 +265,24 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      site = insert(:site, members: [user])
+      site = new_site(owner: user)
 
       populate_stats(site, [
-        build(:event, name: "pageview", timestamp: Timex.shift(Timex.now(), days: -5)),
-        build(:event, name: "customevent", timestamp: Timex.shift(Timex.now(), days: -20)),
-        build(:event, name: "pageview", timestamp: Timex.shift(Timex.now(), days: -50)),
-        build(:event, name: "customevent", timestamp: Timex.shift(Timex.now(), days: -50))
+        build(:event, name: "pageview", timestamp: DateTime.shift(DateTime.utc_now(), day: -5)),
+        build(:event,
+          name: "customevent",
+          timestamp: DateTime.shift(DateTime.utc_now(), day: -20)
+        ),
+        build(:event, name: "pageview", timestamp: DateTime.shift(DateTime.utc_now(), day: -50)),
+        build(:event,
+          name: "customevent",
+          timestamp: DateTime.shift(DateTime.utc_now(), day: -50)
+        )
       ])
 
-      last_bill_date = Timex.shift(Timex.today(), days: -10)
+      last_bill_date = Date.shift(Date.utc_today(), day: -10)
 
-      insert(:subscription,
-        paddle_plan_id: @v4_plan_id,
-        user: user,
-        status: :deleted,
-        last_bill_date: last_bill_date
-      )
+      subscribe_to_plan(user, @v4_plan_id, last_bill_date: last_bill_date, status: :deleted)
 
       html =
         conn
@@ -308,21 +292,21 @@ defmodule PlausibleWeb.SettingsControllerTest do
       assert text_of_element(html, "#billing_cycle_tab_current_cycle") =~
                Date.range(
                  last_bill_date,
-                 Timex.shift(last_bill_date, months: 1, days: -1)
+                 Date.shift(last_bill_date, month: 1, day: -1)
                )
                |> PlausibleWeb.TextHelpers.format_date_range()
 
       assert text_of_element(html, "#billing_cycle_tab_last_cycle") =~
                Date.range(
-                 Timex.shift(last_bill_date, months: -1),
-                 Timex.shift(last_bill_date, days: -1)
+                 Date.shift(last_bill_date, month: -1),
+                 Date.shift(last_bill_date, day: -1)
                )
                |> PlausibleWeb.TextHelpers.format_date_range()
 
       assert text_of_element(html, "#billing_cycle_tab_penultimate_cycle") =~
                Date.range(
-                 Timex.shift(last_bill_date, months: -2),
-                 Timex.shift(last_bill_date, months: -1, days: -1)
+                 Date.shift(last_bill_date, month: -2),
+                 Date.shift(last_bill_date, month: -1, day: -1)
                )
                |> PlausibleWeb.TextHelpers.format_date_range()
 
@@ -358,14 +342,16 @@ defmodule PlausibleWeb.SettingsControllerTest do
         assert element_exists?(doc, "#total_pageviews_penultimate_cycle")
       end
 
-      # for an active subscription
+      subscribe_to_plan(user, @v4_plan_id,
+        status: :active,
+        last_bill_date: Date.shift(Date.utc_today(), month: -6)
+      )
+
       subscription =
-        insert(:subscription,
-          paddle_plan_id: @v4_plan_id,
-          user: user,
-          status: :active,
-          last_bill_date: Timex.shift(Timex.now(), months: -6)
-        )
+        user
+        |> team_of()
+        |> Plausible.Teams.with_subscription()
+        |> Map.fetch!(:subscription)
 
       get(conn, Routes.settings_path(conn, :subscription))
       |> html_response(200)
@@ -386,7 +372,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
       subscription
       |> Plausible.Billing.Subscription.changeset(%{
         status: :deleted,
-        next_bill_date: Timex.shift(Timex.now(), months: 6)
+        next_bill_date: Date.shift(Date.utc_today(), month: 6)
       })
       |> Repo.update!()
 
@@ -398,20 +384,19 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "penultimate cycle is disabled if there's no usage", %{conn: conn, user: user} do
-      site = insert(:site, members: [user])
+      site = new_site(owner: user)
 
       populate_stats(site, [
-        build(:event, name: "pageview", timestamp: Timex.shift(Timex.now(), days: -5)),
-        build(:event, name: "customevent", timestamp: Timex.shift(Timex.now(), days: -20))
+        build(:event, name: "pageview", timestamp: DateTime.shift(DateTime.utc_now(), day: -5)),
+        build(:event,
+          name: "customevent",
+          timestamp: DateTime.shift(DateTime.utc_now(), day: -20)
+        )
       ])
 
-      last_bill_date = Timex.shift(Timex.today(), days: -10)
+      last_bill_date = Date.shift(Date.utc_today(), day: -10)
 
-      insert(:subscription,
-        paddle_plan_id: @v4_plan_id,
-        user: user,
-        last_bill_date: last_bill_date
-      )
+      subscribe_to_plan(user, @v4_plan_id, last_bill_date: last_bill_date)
 
       html =
         conn
@@ -429,11 +414,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn: conn,
       user: user
     } do
-      insert(:subscription,
-        paddle_plan_id: @v4_plan_id,
-        user: user,
-        last_bill_date: Timex.shift(Timex.today(), days: -1)
-      )
+      subscribe_to_plan(user, @v4_plan_id, last_bill_date: Date.shift(Date.utc_today(), day: -1))
 
       html =
         conn
@@ -450,12 +431,18 @@ defmodule PlausibleWeb.SettingsControllerTest do
            conn: conn,
            user: user
          } do
-      site = insert(:site, members: [user])
+      site = new_site(owner: user)
 
       populate_stats(site, [
-        build(:event, name: "pageview", timestamp: Timex.shift(Timex.now(), days: -1)),
-        build(:event, name: "customevent", timestamp: Timex.shift(Timex.now(), days: -10)),
-        build(:event, name: "customevent", timestamp: Timex.shift(Timex.now(), days: -20))
+        build(:event, name: "pageview", timestamp: DateTime.shift(DateTime.utc_now(), day: -1)),
+        build(:event,
+          name: "customevent",
+          timestamp: DateTime.shift(DateTime.utc_now(), day: -10)
+        ),
+        build(:event,
+          name: "customevent",
+          timestamp: DateTime.shift(DateTime.utc_now(), day: -20)
+        )
       ])
 
       assert_usage = fn doc ->
@@ -474,15 +461,17 @@ defmodule PlausibleWeb.SettingsControllerTest do
       |> html_response(200)
       |> assert_usage.()
 
-      # for an expired subscription
+      subscribe_to_plan(user, @v4_plan_id,
+        status: :deleted,
+        last_bill_date: ~D[2022-01-01],
+        next_bill_date: ~D[2022-02-01]
+      )
+
       subscription =
-        insert(:subscription,
-          paddle_plan_id: @v4_plan_id,
-          user: user,
-          status: :deleted,
-          last_bill_date: ~D[2022-01-01],
-          next_bill_date: ~D[2022-02-01]
-        )
+        user
+        |> team_of()
+        |> Plausible.Teams.with_subscription()
+        |> Map.fetch!(:subscription)
 
       conn
       |> get(Routes.settings_path(conn, :subscription))
@@ -503,7 +492,9 @@ defmodule PlausibleWeb.SettingsControllerTest do
       # for a free_10k subscription (without a `last_bill_date`)
       Repo.delete!(subscription)
 
-      Plausible.Billing.Subscription.free(%{user_id: user.id})
+      user
+      |> team_of()
+      |> Plausible.Billing.Subscription.free()
       |> Repo.insert!()
 
       conn
@@ -514,8 +505,8 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "renders sites usage and limit", %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: @v3_plan_id, user: user)
-      insert(:site, members: [user])
+      subscribe_to_plan(user, @v3_plan_id)
+      new_site(owner: user)
 
       site_usage_row_text =
         conn
@@ -528,7 +519,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "renders team members usage and limit", %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: @v4_plan_id, user: user)
+      subscribe_to_plan(user, @v4_plan_id)
 
       team_member_usage_row_text =
         conn
@@ -541,7 +532,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "renders team member usage without limit if it's unlimited", %{conn: conn, user: user} do
-      insert(:subscription, paddle_plan_id: @v3_plan_id, user: user)
+      subscribe_to_plan(user, @v3_plan_id)
 
       team_member_usage_row_text =
         conn
@@ -557,7 +548,11 @@ defmodule PlausibleWeb.SettingsControllerTest do
     setup [:create_user, :log_in]
 
     test "does not show invoice section for a free subscription", %{conn: conn, user: user} do
-      Plausible.Billing.Subscription.free(%{user_id: user.id, currency_code: "EUR"})
+      new_site(owner: user)
+
+      user
+      |> team_of()
+      |> Plausible.Billing.Subscription.free(%{currency_code: "EUR"})
       |> Repo.insert!()
 
       html =
@@ -565,16 +560,12 @@ defmodule PlausibleWeb.SettingsControllerTest do
         |> get(Routes.settings_path(conn, :invoices))
         |> html_response(200)
 
-      assert html =~ "No invoices issued yet"
+      assert html =~ "Your invoice will be created once you upgrade to a subscription"
     end
 
     @tag :ee_only
     test "shows invoices for subscribed user", %{conn: conn, user: user} do
-      insert(:subscription,
-        paddle_plan_id: "558018",
-        paddle_subscription_id: "redundant",
-        user: user
-      )
+      subscribe_to_plan(user, "558018")
 
       html =
         conn
@@ -589,11 +580,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
     @tag :ee_only
     test "shows message on failed invoice request'", %{conn: conn, user: user} do
-      insert(:subscription,
-        paddle_plan_id: "558018",
-        paddle_subscription_id: "invalid_subscription_id",
-        user: user
-      )
+      subscribe_to_plan(user, "558018", paddle_subscription_id: "invalid_subscription_id")
 
       html =
         conn
@@ -629,7 +616,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
 
       another_session =
         user
-        |> Auth.UserSession.new_session("Some Device", seventy_minutes_ago)
+        |> Auth.UserSession.new_session("Some Device", now: seventy_minutes_ago)
         |> Repo.insert!()
 
       conn = get(conn, Routes.settings_path(conn, :security))
@@ -696,6 +683,23 @@ defmodule PlausibleWeb.SettingsControllerTest do
       conn = post(conn, Routes.settings_path(conn, :update_name), %{"user" => %{"name" => ""}})
 
       assert text(html_response(conn, 200)) =~ "can't be blank"
+    end
+  end
+
+  on_ee do
+    describe "POST /preferences/name - SSO user" do
+      setup [:create_user, :create_site, :create_team, :setup_sso, :provision_sso_user, :log_in]
+
+      test "refuses to update for SSO user", %{conn: conn, user: user} do
+        conn =
+          post(conn, Routes.settings_path(conn, :update_name), %{
+            "user" => %{"name" => "New name"}
+          })
+
+        assert redirected_to(conn, 302) == Routes.site_path(conn, :index)
+
+        assert Repo.reload!(user).name == user.name
+      end
     end
   end
 
@@ -858,11 +862,46 @@ defmodule PlausibleWeb.SettingsControllerTest do
     test "fails to update with no input", %{conn: conn} do
       conn =
         post(conn, Routes.settings_path(conn, :update_password), %{
-          "user" => %{}
+          "user" => %{
+            "password" => "",
+            "old_password" => "",
+            "password_confirmation" => ""
+          }
         })
 
       assert html = html_response(conn, 200)
       assert text(html) =~ "can't be blank"
+    end
+  end
+
+  on_ee do
+    describe "POST /security/password - SSO user" do
+      setup [:create_user, :create_site, :create_team, :setup_sso, :provision_sso_user, :log_in]
+
+      test "refuses to update for SSO user", %{conn: conn, user: user} do
+        password = "very-long-very-secret-123"
+        new_password = "super-long-super-secret-999"
+
+        original =
+          user
+          |> Auth.User.set_password(password)
+          |> Repo.update!()
+
+        conn =
+          post(conn, Routes.settings_path(conn, :update_password), %{
+            "user" => %{
+              "password" => new_password,
+              "old_password" => password,
+              "password_confirmation" => new_password
+            }
+          })
+
+        assert redirected_to(conn, 302) == Routes.site_path(conn, :index)
+
+        current_hash = Repo.reload!(user).password_hash
+        assert current_hash == original.password_hash
+        assert Plausible.Auth.Password.match?(password, current_hash)
+      end
     end
   end
 
@@ -921,7 +960,7 @@ defmodule PlausibleWeb.SettingsControllerTest do
     end
 
     test "renders form with error on no fields filled", %{conn: conn} do
-      conn = post(conn, Routes.settings_path(conn, :update_email), %{"user" => %{}})
+      conn = post(conn, Routes.settings_path(conn, :update_email), %{"user" => %{"email" => ""}})
 
       assert text(html_response(conn, 200)) =~ "can't be blank"
     end
@@ -967,7 +1006,35 @@ defmodule PlausibleWeb.SettingsControllerTest do
           "user" => %{"password" => password, "email" => user.email}
         })
 
-      assert html_response(conn, 200) =~ "can&#39;t be the same"
+      assert html_response(conn, 200) =~ htmlize_quotes("can't be the same")
+    end
+  end
+
+  on_ee do
+    describe "POST /security/email - SSO user" do
+      setup [:create_user, :create_site, :create_team, :setup_sso, :provision_sso_user, :log_in]
+
+      test "refuses to update for SSO user", %{conn: conn, user: user} do
+        password = "very-long-very-secret-123"
+
+        user
+        |> Auth.User.set_password(password)
+        |> Repo.update!()
+
+        assert user.email_verified
+
+        conn =
+          post(conn, Routes.settings_path(conn, :update_email), %{
+            "user" => %{"email" => "new" <> user.email, "password" => password}
+          })
+
+        assert redirected_to(conn, 302) == Routes.site_path(conn, :index)
+
+        updated_user = Repo.reload!(user)
+
+        assert updated_user.email == user.email
+        assert updated_user.email_verified
+      end
     end
   end
 
@@ -1038,35 +1105,144 @@ defmodule PlausibleWeb.SettingsControllerTest do
     end
   end
 
+  describe "GET /settings/api-keys" do
+    setup [:create_user, :log_in]
+
+    test "handles user without a team gracefully", %{conn: conn} do
+      conn = get(conn, Routes.settings_path(conn, :api_keys))
+
+      assert html_response(conn, 200)
+    end
+
+    @tag :ee_only
+    test "lists types of keys", %{conn: conn, user: user} do
+      user
+      |> subscribe_to_enterprise_plan(
+        features: [Plausible.Billing.Feature.StatsAPI, Plausible.Billing.Feature.SitesAPI]
+      )
+
+      insert(:api_key, user: user)
+      insert(:api_key, user: user, scopes: ["sites:provision:*"])
+
+      conn = get(conn, Routes.settings_path(conn, :api_keys))
+
+      assert html = html_response(conn, 200)
+
+      assert html =~ "Stats API"
+      assert html =~ "Sites API"
+    end
+  end
+
   describe "POST /settings/api-keys" do
     setup [:create_user, :log_in]
 
     test "can create an API key", %{conn: conn, user: user} do
-      insert(:site, memberships: [build(:site_membership, user: user, role: "owner")])
+      new_site(owner: user)
+
+      team = team_of(user)
 
       conn =
         post(conn, Routes.settings_path(conn, :api_keys), %{
           "api_key" => %{
             "user_id" => user.id,
             "name" => "all your code are belong to us",
-            "key" => "swordfish"
+            "key" => "swordfish",
+            "type" => "stats_api"
           }
         })
 
       key = Plausible.Auth.ApiKey |> where(user_id: ^user.id) |> Repo.one()
       assert conn.status == 302
       assert key.name == "all your code are belong to us"
+      assert key.team_id == team.id
     end
 
-    test "cannot create a duplicate API key", %{conn: conn, user: user} do
-      insert(:site, memberships: [build(:site_membership, user: user, role: "owner")])
+    test "can create a Sites API key", %{conn: conn, user: user} do
+      user
+      |> subscribe_to_enterprise_plan(
+        features: [
+          Plausible.Billing.Feature.StatsAPI,
+          Plausible.Billing.Feature.SitesAPI
+        ]
+      )
+
+      new_site(owner: user)
+
+      team = team_of(user)
 
       conn =
         post(conn, Routes.settings_path(conn, :api_keys), %{
           "api_key" => %{
             "user_id" => user.id,
             "name" => "all your code are belong to us",
-            "key" => "swordfish"
+            "key" => "swordfish",
+            "type" => "sites_api"
+          }
+        })
+
+      key = Plausible.Auth.ApiKey |> where(user_id: ^user.id) |> Repo.one()
+      assert conn.status == 302
+      assert key.name == "all your code are belong to us"
+      assert key.team_id == team.id
+      assert key.scopes == ["sites:provision:*"]
+    end
+
+    test "can't create a Sites API key without Sites API feature", %{conn: conn, user: user} do
+      user |> subscribe_to_business_plan()
+
+      new_site(owner: user)
+
+      conn =
+        post(conn, Routes.settings_path(conn, :api_keys), %{
+          "api_key" => %{
+            "user_id" => user.id,
+            "name" => "all your code are belong to us",
+            "key" => "swordfish",
+            "type" => "sites_api"
+          }
+        })
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :new_api_key)
+
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) ==
+               "Your current subscription plan does not include Sites API access"
+    end
+
+    test "can create an API key when switched to another team", %{conn: conn, user: user} do
+      new_site(owner: user)
+
+      team = new_site().team |> Plausible.Teams.complete_setup()
+
+      add_member(team, user: user, role: :editor)
+
+      conn = set_current_team(conn, team)
+
+      conn =
+        post(conn, Routes.settings_path(conn, :api_keys), %{
+          "api_key" => %{
+            "user_id" => user.id,
+            "name" => "all your code are belong to us",
+            "key" => "swordfish",
+            "type" => "stats_api"
+          }
+        })
+
+      key = Plausible.Auth.ApiKey |> where(user_id: ^user.id) |> Repo.one()
+      assert conn.status == 302
+      assert key.name == "all your code are belong to us"
+      assert key.team_id == team.id
+    end
+
+    test "cannot create a duplicate API key", %{conn: conn, user: user} do
+      new_site(owner: user)
+
+      conn =
+        post(conn, Routes.settings_path(conn, :api_keys), %{
+          "api_key" => %{
+            "user_id" => user.id,
+            "name" => "all your code are belong to us",
+            "key" => "swordfish",
+            "type" => "stats_api"
           }
         })
 
@@ -1075,7 +1251,8 @@ defmodule PlausibleWeb.SettingsControllerTest do
           "api_key" => %{
             "user_id" => user.id,
             "name" => "all your code are belong to us",
-            "key" => "swordfish"
+            "key" => "swordfish",
+            "type" => "stats_api"
           }
         })
 
@@ -1083,19 +1260,17 @@ defmodule PlausibleWeb.SettingsControllerTest do
     end
 
     test "can't create api key into another site", %{conn: conn, user: me} do
-      _my_site = insert(:site, memberships: [build(:site_membership, user: me, role: "owner")])
-
-      other_user = insert(:user)
-
-      _other_site =
-        insert(:site, memberships: [build(:site_membership, user: other_user, role: "owner")])
+      _my_site = new_site(owner: me)
+      other_user = new_user()
+      _other_site = new_site(owner: other_user)
 
       conn =
         post(conn, Routes.settings_path(conn, :api_keys), %{
           "api_key" => %{
             "user_id" => other_user.id,
             "name" => "all your code are belong to us",
-            "key" => "swordfish"
+            "key" => "swordfish",
+            "type" => "stats_api"
           }
         })
 
@@ -1110,12 +1285,13 @@ defmodule PlausibleWeb.SettingsControllerTest do
     alias Plausible.Auth.ApiKey
 
     test "can't delete api key that doesn't belong to me", %{conn: conn} do
-      other_user = insert(:user)
-      insert(:site, memberships: [build(:site_membership, user: other_user, role: "owner")])
+      other_user = new_user()
+      new_site(owner: other_user)
+      team = team_of(other_user)
 
       assert {:ok, %ApiKey{} = api_key} =
                %ApiKey{user_id: other_user.id}
-               |> ApiKey.changeset(%{"name" => "other user's key"})
+               |> ApiKey.changeset(team, %{"name" => "other user's key"})
                |> Repo.insert()
 
       conn = delete(conn, Routes.settings_path(conn, :delete_api_key, api_key.id))
@@ -1124,12 +1300,806 @@ defmodule PlausibleWeb.SettingsControllerTest do
     end
   end
 
-  defp configure_enterprise_plan(user) do
-    insert(:enterprise_plan,
-      paddle_plan_id: @configured_enterprise_plan_paddle_plan_id,
-      user: user,
-      monthly_pageview_limit: 20_000_000,
-      billing_interval: :yearly
+  describe "GET /settings/danger-zone" do
+    setup [:create_user, :log_in, :create_team]
+
+    test "without active subscription", %{conn: conn} do
+      conn = get(conn, Routes.settings_path(conn, :danger_zone))
+
+      assert html = html_response(conn, 200)
+
+      refute html =~
+               "You have an active subscription. To delete your account, cancel your subscription first."
+
+      assert html =~ "Delete my account"
+    end
+
+    test "with active subscription", %{conn: conn, user: user} do
+      subscribe_to_growth_plan(user)
+      conn = get(conn, Routes.settings_path(conn, :danger_zone))
+
+      assert html = html_response(conn, 200)
+
+      assert html =~
+               "You have an active subscription. To delete your account, cancel your subscription first."
+
+      refute html =~ "Delete my account"
+    end
+
+    test "with a setup team", %{conn: conn, user: user} do
+      new_site(owner: user)
+
+      _team =
+        user
+        |> team_of()
+        |> Plausible.Teams.complete_setup()
+
+      conn = get(conn, Routes.settings_path(conn, :danger_zone))
+
+      assert html = html_response(conn, 200)
+
+      assert html =~ "You're the sole owner of one or more teams"
+      refute html =~ "Delete my account"
+    end
+  end
+
+  @menu_items [
+    preferences: {"Preferences", "/settings/preferences"},
+    security: {"Security", "/settings/security"},
+    subscription: {"Subscription", "/settings/billing/subscription"},
+    invoices: {"Invoices", "/settings/billing/invoices"},
+    api_keys: {"API keys", "/settings/api-keys"},
+    danger_zone: {"Danger zone", "/settings/danger-zone"},
+    team_general: {"General", "/settings/team/general"},
+    sso: {"Single Sign-On", "/settings/sso/info"},
+    team_danger_zone: {"Danger zone", "/settings/team/delete"}
+  ]
+
+  on_ee do
+    describe "Account settings - SSO user" do
+      setup [:create_user, :create_site, :create_team, :setup_sso, :provision_sso_user, :log_in]
+
+      test "shows only expected menu items", %{conn: conn} do
+        conn = get(conn, Routes.settings_path(conn, :preferences))
+        assert html = html_response(conn, 200)
+
+        expected_account_menu = [:preferences, :security, :subscription, :api_keys]
+
+        html
+        |> refute_unexpected_menu_items([
+          :invoices,
+          :team_general,
+          :sso,
+          :team_danger_zone,
+          :danger_zone
+        ])
+        |> Floki.parse_document!()
+        |> assert_sidebar_menu(expected_account_menu)
+        |> assert_mobile_menu(expected_account_menu)
+      end
+
+      test "does not allow to update name in preferences", %{conn: conn} do
+        conn = get(conn, Routes.settings_path(conn, :preferences))
+        assert html = html_response(conn, 200)
+        refute html =~ "Change name"
+      end
+
+      test "does not allow to update email in security settings", %{conn: conn} do
+        conn = get(conn, Routes.settings_path(conn, :security))
+        assert html = html_response(conn, 200)
+        refute html =~ "Change email"
+      end
+
+      test "does not allow to change password in security settings", %{conn: conn} do
+        conn = get(conn, Routes.settings_path(conn, :security))
+        assert html = html_response(conn, 200)
+        refute html =~ "Change password"
+      end
+
+      test "does not allow to disable 2FA in security settings", %{conn: conn, user: user} do
+        {:ok, user, _} = Auth.TOTP.initiate(user)
+        {:ok, _, _} = Auth.TOTP.enable(user, :skip_verify)
+
+        conn = get(conn, Routes.settings_path(conn, :security))
+        assert html = html_response(conn, 200)
+        assert text_of_element(html, "button[disabled]") =~ "Disable 2FA"
+      end
+    end
+  end
+
+  describe "Team settings" do
+    setup [:create_user, :log_in]
+
+    test "when no team is assigned & the user doesn't have a subscription, limited account menu is present",
+         %{conn: conn} do
+      conn = get(conn, Routes.settings_path(conn, :preferences))
+      html = html_response(conn, 200)
+      refute html =~ "Team"
+
+      expected_account_menu =
+        if(ee?(),
+          do: [:preferences, :security, :subscription, :api_keys, :danger_zone],
+          else: [:preferences, :security, :api_keys, :danger_zone]
+        )
+
+      html
+      |> refute_unexpected_menu_items(
+        if(ee?(),
+          do: [:invoices, :team_general, :sso],
+          else: [:subscription, :invoices, :team_general, :sso]
+        )
+      )
+      |> Floki.parse_document!()
+      |> assert_sidebar_menu(expected_account_menu)
+      |> assert_mobile_menu(expected_account_menu)
+    end
+
+    test "when no team is assigned & the user has a subscription, the account menu contains invoices",
+         %{
+           conn: conn,
+           user: user
+         } do
+      subscribe_to_growth_plan(user)
+
+      conn = get(conn, Routes.settings_path(conn, :preferences))
+      html = html_response(conn, 200)
+
+      expected_account_menu =
+        if(ee?(),
+          do: [:preferences, :security, :subscription, :invoices, :api_keys, :danger_zone],
+          else: [:preferences, :security, :api_keys, :danger_zone]
+        )
+
+      html
+      |> refute_unexpected_menu_items(
+        if(ee?(),
+          do: [:team_general, :sso],
+          else: [:subscription, :invoices, :team_general, :sso]
+        )
+      )
+      |> Floki.parse_document!()
+      |> assert_sidebar_menu(expected_account_menu)
+      |> assert_mobile_menu(expected_account_menu)
+    end
+
+    test "when team is set up & there's no subscription, renders limited account & team menu",
+         %{
+           conn: conn,
+           user: user
+         } do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      team = Plausible.Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+      conn = get(conn, Routes.settings_path(conn, :preferences))
+      html = html_response(conn, 200)
+      assert html =~ ~r/Team.*#{Regex.escape(team.name)}/s
+      assert html =~ team.name
+
+      expected_account_menu = [
+        :preferences,
+        :security,
+        :danger_zone
+      ]
+
+      expected_team_menu =
+        if(ee?(),
+          do: [:team_general, :subscription, :api_keys, :sso, :team_danger_zone],
+          else: [:team_general, :api_keys, :team_danger_zone]
+        )
+
+      html
+      |> refute_unexpected_menu_items(
+        if(ee?(), do: [:invoices], else: [:subscription, :invoices])
+      )
+      |> Floki.parse_document!()
+      |> assert_sidebar_menu(expected_account_menu, expected_team_menu)
+      |> assert_mobile_menu(expected_account_menu, expected_team_menu)
+    end
+
+    test "when team is set up, and there's a subscription, renders account & team menu with invoices",
+         %{
+           conn: conn,
+           user: user
+         } do
+      subscribe_to_growth_plan(user)
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      team = Plausible.Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+
+      conn = get(conn, Routes.settings_path(conn, :preferences))
+      html = html_response(conn, 200)
+      assert html =~ ~r/Team.*#{Regex.escape(team.name)}/s
+      assert html =~ team.name
+
+      expected_account_menu = [
+        :preferences,
+        :security,
+        :danger_zone
+      ]
+
+      expected_team_menu =
+        if(ee?(),
+          do: [
+            :team_general,
+            :subscription,
+            :invoices,
+            :api_keys,
+            :sso,
+            :team_danger_zone
+          ],
+          else: [:team_general, :api_keys, :team_danger_zone]
+        )
+
+      html
+      |> Floki.parse_document!()
+      |> assert_sidebar_menu(expected_account_menu, expected_team_menu)
+      |> assert_mobile_menu(expected_account_menu, expected_team_menu)
+    end
+
+    test "does not render team settings, when team not set up", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      conn = get(conn, Routes.settings_path(conn, :preferences))
+      html = html_response(conn, 200)
+      refute html =~ ~r/Team.*#{Regex.escape(team.name)}/s
+      refute html =~ team.name
+    end
+
+    test "GET /settings/team/general", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      team = Plausible.Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+      conn = get(conn, Routes.settings_path(conn, :team_general))
+      html = html_response(conn, 200)
+      assert html =~ "Team name"
+      assert html =~ "Change the name of your team"
+      assert text_of_attr(html, "input#team_name", "value") == team.name
+    end
+
+    test "POST /settings/team/general/name", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+
+      conn =
+        post(conn, Routes.settings_path(conn, :update_team_name), %{
+          "team" => %{"name" => "New name"}
+        })
+
+      assert redirected_to(conn, 302) ==
+               Routes.settings_path(conn, :team_general) <> "#update-name"
+
+      assert Repo.reload!(team).name == "New name"
+    end
+
+    test "POST /settings/team/general/name - changeset error", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      team = Plausible.Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+
+      conn =
+        post(conn, Routes.settings_path(conn, :update_team_name), %{
+          "team" => %{"name" => ""}
+        })
+
+      assert text(html_response(conn, 200)) =~ "can't be blank"
+    end
+
+    test "POST /settings/team/leave", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      team = Plausible.Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+      add_member(team, role: :owner)
+
+      conn = post(conn, Routes.settings_path(conn, :leave_team))
+
+      assert redirected_to(conn, 302) == Routes.site_path(conn, :index, __team: "none")
+      assert Phoenix.Flash.get(conn.assigns.flash, :success) =~ "You have left"
+    end
+
+    test "POST /settings/team/leave - only owner", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      team = Plausible.Teams.complete_setup(team)
+      conn = set_current_team(conn, team)
+
+      conn = post(conn, Routes.settings_path(conn, :leave_team))
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "You can't leave"
+    end
+
+    test "GET /settings/team/delete - without active subscription", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+
+      team =
+        team
+        |> Plausible.Teams.complete_setup()
+        |> Ecto.Changeset.change(name: "Foo Crew")
+        |> Repo.update!()
+
+      conn = set_current_team(conn, team)
+      conn = get(conn, Routes.settings_path(conn, :team_danger_zone))
+
+      assert html = html_response(conn, 200)
+
+      refute html =~ "The team cannot be deleted because it has an active subscription"
+      assert html =~ "Delete \"Foo Crew\""
+    end
+
+    test "GET /settings/team/delete - with active subscription", %{conn: conn, user: user} do
+      user = subscribe_to_growth_plan(user)
+      team = team_of(user)
+
+      team =
+        team
+        |> Plausible.Teams.complete_setup()
+        |> Ecto.Changeset.change(name: "Foo Crew")
+        |> Repo.update!()
+
+      conn = set_current_team(conn, team)
+      conn = get(conn, Routes.settings_path(conn, :team_danger_zone))
+
+      assert html = html_response(conn, 200)
+
+      assert html =~ "The team cannot be deleted because it has an active subscription"
+      refute html =~ "Delete \"Foo Crew\""
+    end
+
+    test "GET /settings/team/delete - permission denied", %{conn: conn, user: user} do
+      another_user = new_user() |> subscribe_to_growth_plan()
+      team = team_of(another_user)
+      add_member(team, user: user, role: :admin)
+      conn = set_current_team(conn, team)
+      conn = get(conn, Routes.settings_path(conn, :team_danger_zone))
+
+      assert redirected_to(conn, 302) == Routes.site_path(conn, :index)
+    end
+
+    test "DELETE /settings/team/delete - deletes a team", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+
+      team =
+        team
+        |> Plausible.Teams.complete_setup()
+        |> Ecto.Changeset.change(name: "Foo Crew")
+        |> Repo.update!()
+
+      conn = set_current_team(conn, team)
+      conn = delete(conn, Routes.settings_path(conn, :delete_team))
+
+      assert redirected_to(conn, 302) == Routes.site_path(conn, :index, __team: "none")
+
+      assert Phoenix.Flash.get(conn.assigns.flash, :success) == "Team \"Foo Crew\" deleted"
+    end
+
+    test "DELETE /settings/team/delete - fails when there's an active subscription", %{
+      conn: conn,
+      user: user
+    } do
+      subscribe_to_growth_plan(user)
+      team = team_of(user)
+
+      team =
+        team
+        |> Plausible.Teams.complete_setup()
+        |> Ecto.Changeset.change(name: "Foo Crew")
+        |> Repo.update!()
+
+      conn = set_current_team(conn, team)
+      conn = delete(conn, Routes.settings_path(conn, :delete_team))
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_danger_zone)
+
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Team has an active subscription"
+    end
+
+    test "DELETE /settings/team/delete - permission denied", %{conn: conn, user: user} do
+      another_user = new_user() |> subscribe_to_growth_plan()
+      team = team_of(another_user)
+      add_member(team, user: user, role: :admin)
+      conn = set_current_team(conn, team)
+      conn = delete(conn, Routes.settings_path(conn, :delete_team))
+
+      assert redirected_to(conn, 302) == Routes.site_path(conn, :index)
+    end
+  end
+
+  describe "POST /team/force_2fa/enable" do
+    setup [:create_user, :log_in, :create_team, :setup_team]
+
+    test "enables enforcing 2FA", %{conn: conn, team: team} do
+      refute team.policy.force_2fa
+
+      conn = post(conn, Routes.settings_path(conn, :enable_team_force_2fa))
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+
+      assert Phoenix.Flash.get(conn.assigns.flash, :success) =~
+               "2FA is now required for all team members"
+
+      assert Repo.reload!(team).policy.force_2fa
+    end
+
+    on_ee do
+      test "adds entry to audit log", %{conn: conn, team: team, user: user} do
+        conn = post(conn, Routes.settings_path(conn, :enable_team_force_2fa))
+
+        assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+
+        assert_matches [
+                         %{
+                           name: "force_2fa_enabled",
+                           user_id: ^user.id,
+                           team_id: ^team.id,
+                           actor_type: :user,
+                           change: %{
+                             "before" => %{"policy" => %{"force_2fa" => false}},
+                             "after" => %{"policy" => %{"after" => %{"force_2fa" => true}}}
+                           }
+                         }
+                       ] =
+                         Plausible.Audit.list_entries(
+                           entity: "Plausible.Teams.Team",
+                           entity_id: "#{team.id}"
+                         )
+      end
+    end
+
+    test "sends e-mail to all other team members", %{conn: conn, team: team, user: user} do
+      site = new_site(team: team)
+
+      member1 = add_member(team, role: :viewer)
+      member2 = add_member(team, role: :owner)
+
+      member_with_2fa = add_member(team, role: :editor)
+
+      # enable 2FA
+      {:ok, member_with_2fa, _} = Plausible.Auth.TOTP.initiate(member_with_2fa)
+      code = NimbleTOTP.verification_code(member_with_2fa.totp_secret)
+      {:ok, _member_with_2fa, _} = Plausible.Auth.TOTP.enable(member_with_2fa, code)
+
+      guest = add_guest(site, role: :viewer)
+
+      conn = post(conn, Routes.settings_path(conn, :enable_team_force_2fa))
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+
+      # The email come in order in which they are sent.
+      # As the logic sending them does not force any order,
+      # we have to match them in order-independent way.
+      Enum.reduce(1..2, [member1.email, member2.email], fn _, emails ->
+        assert assert_delivered_email_matches(%{
+                 subject: "Your team now requires 2FA",
+                 to: [{_, email}]
+               })
+
+        assert email in emails
+
+        List.delete(emails, email)
+      end)
+
+      # member with 2FA already enabled is not notified
+      refute_email_delivered_with(
+        subject: "Your team now requires 2FA",
+        to: [nil: member_with_2fa.email]
+      )
+
+      # guests are not notified because they are not affected
+      refute_email_delivered_with(
+        subject: "Your team now requires 2FA",
+        to: [nil: guest.email]
+      )
+
+      # the user enabling the enforcement is not notified
+      refute_email_delivered_with(
+        subject: "Your team now requires 2FA",
+        to: [nil: user.email]
+      )
+    end
+
+    test "is idempotent", %{conn: conn, user: user, team: team} do
+      {:ok, team} = Plausible.Teams.disable_force_2fa(team, user, "password")
+
+      conn = post(conn, Routes.settings_path(conn, :enable_team_force_2fa))
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+      assert Repo.reload!(team).policy.force_2fa
+    end
+
+    test "can't be enabled by anyone other than owner", %{conn: conn, team: team} do
+      admin = add_member(team, role: :admin)
+      {:ok, ctx} = log_in(%{conn: conn, user: admin})
+
+      conn =
+        ctx
+        |> Keyword.fetch!(:conn)
+        |> set_current_team(team)
+
+      conn = post(conn, Routes.settings_path(conn, :enable_team_force_2fa))
+
+      assert redirected_to(conn, 302) == Routes.site_path(conn, :index)
+      refute Repo.reload!(team).policy.force_2fa
+    end
+  end
+
+  describe "POST /team/force_2fa/disable" do
+    setup [:create_user, :log_in, :create_team, :setup_team]
+
+    setup %{user: user} do
+      # enable 2FA
+      {:ok, user, _} = Plausible.Auth.TOTP.initiate(user)
+      code = NimbleTOTP.verification_code(user.totp_secret)
+      {:ok, _user, _} = Plausible.Auth.TOTP.enable(user, code)
+
+      {:ok, user: user}
+    end
+
+    test "disables enforcing 2FA", %{conn: conn, team: team, user: user} do
+      {:ok, team} = Plausible.Teams.enable_force_2fa(team, user)
+
+      conn =
+        post(conn, Routes.settings_path(conn, :disable_team_force_2fa), %{
+          "password" => "password"
+        })
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+
+      assert Phoenix.Flash.get(conn.assigns.flash, :success) =~
+               "2FA is no longer enforced for team members"
+
+      refute Repo.reload!(team).policy.force_2fa
+    end
+
+    on_ee do
+      test "adds entry to audit log", %{conn: conn, user: user, team: team} do
+        {:ok, team} = Plausible.Teams.enable_force_2fa(team, user)
+
+        conn =
+          post(conn, Routes.settings_path(conn, :disable_team_force_2fa), %{
+            "password" => "password"
+          })
+
+        assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+
+        assert_matches [
+                         %{
+                           name: "force_2fa_disabled",
+                           user_id: ^user.id,
+                           team_id: ^team.id,
+                           actor_type: :user,
+                           change: %{
+                             "before" => %{"policy" => %{"force_2fa" => true}},
+                             "after" => %{"policy" => %{"after" => %{"force_2fa" => false}}}
+                           }
+                         },
+                         _
+                       ] =
+                         Plausible.Audit.list_entries(
+                           entity: "Plausible.Teams.Team",
+                           entity_id: "#{team.id}"
+                         )
+      end
+    end
+
+    test "is idempotent", %{conn: conn, team: team} do
+      conn =
+        post(conn, Routes.settings_path(conn, :disable_team_force_2fa), %{
+          "password" => "password"
+        })
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+      refute Repo.reload!(team).policy.force_2fa
+    end
+
+    test "returns error on invalid password", %{conn: conn} do
+      conn =
+        post(conn, Routes.settings_path(conn, :disable_team_force_2fa), %{"password" => "invalid"})
+
+      assert redirected_to(conn, 302) == Routes.settings_path(conn, :team_general)
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Incorrect password provided"
+    end
+
+    test "can't be disabled by anyone other than owner", %{conn: conn, team: team, user: user} do
+      {:ok, team} = Plausible.Teams.enable_force_2fa(team, user)
+
+      admin = add_member(team, role: :admin)
+
+      # enable TOTP for admin
+      {:ok, admin, _} = Plausible.Auth.TOTP.initiate(admin)
+      code = NimbleTOTP.verification_code(admin.totp_secret)
+      {:ok, _admin, _} = Plausible.Auth.TOTP.enable(admin, code)
+
+      {:ok, ctx} = log_in(%{conn: conn, user: admin})
+
+      conn =
+        ctx
+        |> Keyword.fetch!(:conn)
+        |> set_current_team(team)
+
+      conn =
+        post(conn, Routes.settings_path(conn, :disable_team_force_2fa), %{
+          "password" => "password"
+        })
+
+      assert redirected_to(conn, 302) == Routes.site_path(conn, :index)
+      assert Repo.reload!(team).policy.force_2fa
+    end
+  end
+
+  describe "GET /settings/team/general - enforce 2FA disabled" do
+    setup [:create_user, :log_in, :create_team, :setup_team]
+
+    test "is visible to owner", %{conn: conn} do
+      conn = get(conn, Routes.settings_path(conn, :team_general))
+      html = html_response(conn, 200)
+
+      assert element_exists?(html, "div#enable-force-2fa")
+      refute element_exists?(html, "div#disable-force-2fa")
+    end
+
+    test "is not visible to anyone other than owner", %{conn: conn, team: team} do
+      admin = add_member(team, role: :admin)
+      {:ok, ctx} = log_in(%{conn: conn, user: admin})
+
+      conn =
+        ctx
+        |> Keyword.fetch!(:conn)
+        |> set_current_team(team)
+
+      conn = get(conn, Routes.settings_path(conn, :team_general))
+      html = html_response(conn, 200)
+
+      refute element_exists?(html, "div#force-2fa")
+      refute element_exists?(html, "div#enable-force-2fa")
+      refute element_exists?(html, "div#disable-force-2fa")
+    end
+  end
+
+  describe "GET /settings/team/general - enforce 2FA enabled" do
+    setup [:create_user, :log_in, :create_team, :setup_team]
+
+    setup %{user: user, team: team} do
+      # enable 2FA
+      {:ok, user, _} = Plausible.Auth.TOTP.initiate(user)
+      code = NimbleTOTP.verification_code(user.totp_secret)
+      {:ok, _user, _} = Plausible.Auth.TOTP.enable(user, code)
+
+      {:ok, team} = Plausible.Teams.enable_force_2fa(team, user)
+
+      {:ok, user: user, team: team}
+    end
+
+    test "is visible to owner", %{conn: conn} do
+      conn = get(conn, Routes.settings_path(conn, :team_general))
+      html = html_response(conn, 200)
+
+      refute element_exists?(html, "div#enable-force-2fa")
+      assert element_exists?(html, "div#disable-force-2fa")
+    end
+
+    test "is not visible to anyone other than owner", %{conn: conn, team: team} do
+      admin = add_member(team, role: :admin)
+
+      # enable TOTP for admin
+      {:ok, admin, _} = Plausible.Auth.TOTP.initiate(admin)
+      code = NimbleTOTP.verification_code(admin.totp_secret)
+      {:ok, _admin, _} = Plausible.Auth.TOTP.enable(admin, code)
+
+      {:ok, ctx} = log_in(%{conn: conn, user: admin})
+
+      conn =
+        ctx
+        |> Keyword.fetch!(:conn)
+        |> set_current_team(team)
+
+      conn = get(conn, Routes.settings_path(conn, :team_general))
+      html = html_response(conn, 200)
+
+      refute element_exists?(html, "div#force-2fa")
+      refute element_exists?(html, "div#enable-force-2fa")
+      refute element_exists?(html, "div#disable-force-2fa")
+    end
+  end
+
+  describe "account dropdown menu (_header.html)" do
+    setup [:create_user, :log_in]
+
+    test "renders the 'Create a team' option", %{conn: conn, user: user} do
+      subscribe_to_growth_plan(user)
+      conn = get(conn, Routes.settings_path(conn, :preferences))
+      html = html_response(conn, 200)
+      assert text_of_element(html, ~s/[data-test="create-a-team-cta"]/) == "Create a team"
+    end
+
+    test "does not render the 'Create a team' option if a team is already set up", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      Plausible.Teams.complete_setup(team)
+      conn = get(conn, Routes.settings_path(conn, :preferences))
+      html = html_response(conn, 200)
+      refute element_exists?(html, ~s/[data-test="create-a-team-cta"]/)
+    end
+  end
+
+  defp configure_enterprise_plan(user, attrs \\ []) do
+    subscribe_to_enterprise_plan(
+      user,
+      Keyword.merge(
+        [
+          paddle_plan_id: @configured_enterprise_plan_paddle_plan_id,
+          monthly_pageview_limit: 20_000_000,
+          billing_interval: :yearly
+        ],
+        attrs
+      )
     )
   end
+
+  defp assert_sidebar_menu(document, ordered_account_menu_keys, ordered_team_menu_keys \\ []) do
+    ordered_menu_keys = Enum.concat(ordered_account_menu_keys, ordered_team_menu_keys)
+    assert get_expected_menu(ordered_menu_keys) == get_sidebar_menu_items(document)
+
+    document
+  end
+
+  defp assert_mobile_menu(
+         document,
+         ordered_account_menu_keys,
+         ordered_team_menu_keys \\ []
+       ) do
+    expected_account_items =
+      ordered_account_menu_keys
+      |> get_expected_menu()
+      |> Enum.map(fn {text, "/settings/" <> path_fragment} ->
+        {"Account: #{text}", path_fragment}
+      end)
+
+    expected_team_items =
+      ordered_team_menu_keys
+      |> get_expected_menu()
+      |> Enum.map(fn {text, "/settings/" <> path_fragment} ->
+        {"Team: #{text}", path_fragment}
+      end)
+
+    assert Enum.concat(
+             expected_account_items,
+             expected_team_items
+           ) ==
+             get_mobile_menu_options(document)
+
+    document
+  end
+
+  defp get_expected_menu(ordered_menu_keys) do
+    ordered_menu_keys
+    |> Keyword.new(&{&1, nil})
+    |> Keyword.intersect(@menu_items)
+    |> Keyword.values()
+  end
+
+  defp refute_unexpected_menu_items(html, unexpected_menu_keys) do
+    refuted_menu_items = @menu_items |> Keyword.take(unexpected_menu_keys) |> Keyword.values()
+
+    for {text, link} <- refuted_menu_items do
+      refute html =~ text
+      refute html =~ link
+    end
+
+    html
+  end
+
+  defp get_mobile_menu_options(document) do
+    Floki.find(document, "[data-testid='mobile-nav-dropdown'] option")
+    |> Enum.map(&parse_option/1)
+  end
+
+  defp parse_option(option),
+    do: {Floki.text(option), Floki.attribute(option, "value") |> List.first()}
+
+  defp get_sidebar_menu_items(document) do
+    Floki.find(document, "[data-testid='settings-sidebar'] a")
+    |> Enum.map(&parse_link/1)
+  end
+
+  defp parse_link(link),
+    do: {Floki.text(link) |> String.trim(), Floki.attribute(link, "href") |> List.first()}
 end

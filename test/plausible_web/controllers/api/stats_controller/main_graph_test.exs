@@ -4,11 +4,11 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
   @user_id Enum.random(1000..9999)
 
   describe "GET /api/stats/main-graph - plot" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "displays pageviews for the last 30 minutes in realtime graph", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: relative_time(minutes: -5))
+        build(:pageview, timestamp: relative_time(minute: -5))
       ])
 
       conn = get(conn, "/api/stats/#{site.domain}/main-graph?period=realtime&metric=pageviews")
@@ -28,7 +28,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       |> Plausible.Repo.update()
 
       populate_stats(site, [
-        build(:pageview, timestamp: relative_time(minutes: -5))
+        build(:pageview, timestamp: relative_time(minute: -5))
       ])
 
       conn = get(conn, "/api/stats/#{site.domain}/main-graph?period=realtime&metric=pageviews")
@@ -102,9 +102,9 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
     test "displays hourly stats in configured timezone", %{conn: conn, user: user} do
       # UTC+1
       site =
-        insert(:site,
+        new_site(
           domain: "tz-test.com",
-          members: [user],
+          owner: user,
           timezone: "CET"
         )
 
@@ -141,6 +141,46 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert %{"plot" => plot} = json_response(conn, 200)
 
       assert Enum.count(plot) == 31
+      assert List.first(plot) == 1
+      assert List.last(plot) == 1
+      assert Enum.sum(plot) == 2
+    end
+
+    test "displays visitors for last 28d", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-28 00:00:00])
+      ])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=28d&date=2021-01-29&metric=visitors"
+        )
+
+      assert %{"plot" => plot} = json_response(conn, 200)
+
+      assert Enum.count(plot) == 28
+      assert List.first(plot) == 1
+      assert List.last(plot) == 1
+      assert Enum.sum(plot) == 2
+    end
+
+    test "displays visitors for last 91d", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, timestamp: ~N[2021-01-16 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-04-16 00:00:00])
+      ])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=91d&date=2021-04-17&metric=visitors"
+        )
+
+      assert %{"plot" => plot} = json_response(conn, 200)
+
+      assert Enum.count(plot) == 91
       assert List.first(plot) == 1
       assert List.last(plot) == 1
       assert Enum.sum(plot) == 2
@@ -196,7 +236,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         build(:imported_visitors, date: ~D[2021-01-31])
       ])
 
-      filters = Jason.encode!(%{page: "/pageA"})
+      filters = Jason.encode!([[:is, "event:page", ["/pageA"]]])
 
       conn =
         get(
@@ -214,10 +254,10 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
 
     test "displays visitors for 6 months with imported data", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: ~N[2021-01-01 00:00:00]),
-        build(:pageview, timestamp: ~N[2021-06-30 00:00:00]),
-        build(:imported_visitors, date: ~D[2021-01-01]),
-        build(:imported_visitors, date: ~D[2021-06-30])
+        build(:pageview, timestamp: ~N[2020-12-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-05-31 00:00:00]),
+        build(:imported_visitors, date: ~D[2020-12-01]),
+        build(:imported_visitors, date: ~D[2021-05-31])
       ])
 
       conn =
@@ -236,8 +276,8 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
 
     test "displays visitors for 6 months with only imported data", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:imported_visitors, date: ~D[2021-01-01]),
-        build(:imported_visitors, date: ~D[2021-06-30])
+        build(:imported_visitors, date: ~D[2020-12-01]),
+        build(:imported_visitors, date: ~D[2021-05-31])
       ])
 
       conn =
@@ -256,10 +296,10 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
 
     test "displays visitors for 12 months with imported data", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: ~N[2021-01-01 00:00:00]),
-        build(:pageview, timestamp: ~N[2021-12-31 00:00:00]),
-        build(:imported_visitors, date: ~D[2021-01-01]),
-        build(:imported_visitors, date: ~D[2021-12-31])
+        build(:pageview, timestamp: ~N[2020-12-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-11-30 00:00:00]),
+        build(:imported_visitors, date: ~D[2020-12-01]),
+        build(:imported_visitors, date: ~D[2021-11-30])
       ])
 
       conn =
@@ -278,8 +318,8 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
 
     test "displays visitors for 12 months with only imported data", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:imported_visitors, date: ~D[2021-01-01]),
-        build(:imported_visitors, date: ~D[2021-12-31])
+        build(:imported_visitors, date: ~D[2020-12-01]),
+        build(:imported_visitors, date: ~D[2021-11-30])
       ])
 
       conn =
@@ -371,8 +411,8 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       conn = get(conn, "/api/stats/#{site.domain}/main-graph?period=30d&metric=visitors")
       assert %{"labels" => labels} = json_response(conn, 200)
 
-      {:ok, first} = Timex.today() |> Timex.shift(days: -30) |> Timex.format("{ISOdate}")
-      {:ok, last} = Timex.today() |> Timex.format("{ISOdate}")
+      first = Date.utc_today() |> Date.shift(day: -30) |> Date.to_iso8601()
+      last = Date.utc_today() |> Date.shift(day: -1) |> Date.to_iso8601()
       assert List.first(labels) == first
       assert List.last(labels) == last
     end
@@ -381,15 +421,15 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       conn = get(conn, "/api/stats/#{site.domain}/main-graph?period=7d&metric=visitors")
       assert %{"labels" => labels} = json_response(conn, 200)
 
-      {:ok, first} = Timex.today() |> Timex.shift(days: -6) |> Timex.format("{ISOdate}")
-      {:ok, last} = Timex.today() |> Timex.format("{ISOdate}")
+      first = Date.utc_today() |> Date.shift(day: -7) |> Date.to_iso8601()
+      last = Date.utc_today() |> Date.shift(day: -1) |> Date.to_iso8601()
       assert List.first(labels) == first
       assert List.last(labels) == last
     end
   end
 
   describe "GET /api/stats/main-graph - pageviews plot" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "displays pageviews for a month", %{conn: conn, site: site} do
       populate_stats(site, [
@@ -455,7 +495,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
   end
 
   describe "GET /api/stats/main-graph - visitors plot" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "displays visitors per hour with short visits", %{
       conn: conn,
@@ -485,12 +525,12 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       site: site
     } do
       populate_stats(site, [
-        build(:pageview, timestamp: relative_time(minutes: -35), user_id: 1),
-        build(:pageview, timestamp: relative_time(minutes: -20), user_id: 1),
-        build(:pageview, timestamp: relative_time(minutes: -25), user_id: 2),
-        build(:pageview, timestamp: relative_time(minutes: -15), user_id: 2),
-        build(:pageview, timestamp: relative_time(minutes: -5), user_id: 3),
-        build(:pageview, timestamp: relative_time(minutes: -3), user_id: 3)
+        build(:pageview, timestamp: relative_time(minute: -35), user_id: 1),
+        build(:pageview, timestamp: relative_time(minute: -20), user_id: 1),
+        build(:pageview, timestamp: relative_time(minute: -25), user_id: 2),
+        build(:pageview, timestamp: relative_time(minute: -15), user_id: 2),
+        build(:pageview, timestamp: relative_time(minute: -5), user_id: 3),
+        build(:pageview, timestamp: relative_time(minute: -3), user_id: 3)
       ])
 
       conn =
@@ -552,7 +592,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-07&metric=visitors&interval=day"
+          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-08&metric=visitors&interval=day"
         )
 
       assert %{"plot" => plot} = json_response(conn, 200)
@@ -584,8 +624,103 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
     end
   end
 
+  describe "GET /api/stats/main-graph - scroll_depth plot" do
+    setup [:create_user, :log_in, :create_site]
+
+    test "returns 400 when scroll_depth is queried without a page filter", %{
+      conn: conn,
+      site: site
+    } do
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=month&date=2021-01-01&metric=scroll_depth"
+        )
+
+      assert %{"error" => error} = json_response(conn, 400)
+      assert error =~ "can only be queried with a page filter"
+    end
+
+    test "returns scroll depth per day", %{conn: conn, site: site} do
+      t0 = ~N[2020-01-01 00:00:00]
+      [t1, t2, t3] = for i <- 1..3, do: NaiveDateTime.add(t0, i, :minute)
+
+      populate_stats(site, [
+        build(:pageview, user_id: 12, timestamp: t0),
+        build(:engagement, user_id: 12, timestamp: t1, scroll_depth: 20),
+        build(:pageview, user_id: 34, timestamp: t0),
+        build(:engagement, user_id: 34, timestamp: t1, scroll_depth: 17),
+        build(:pageview, user_id: 34, timestamp: t2),
+        build(:engagement, user_id: 34, timestamp: t3, scroll_depth: 60),
+        build(:pageview, user_id: 56, timestamp: NaiveDateTime.add(t0, 1, :day)),
+        build(:engagement,
+          user_id: 56,
+          timestamp: NaiveDateTime.add(t1, 1, :day),
+          scroll_depth: 20
+        )
+      ])
+
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=7d&date=2020-01-08&metric=scroll_depth&filters=#{filters}"
+        )
+
+      assert %{"plot" => plot} = json_response(conn, 200)
+
+      assert plot == [40, 20, nil, nil, nil, nil, nil]
+    end
+
+    test "returns scroll depth per day with imported data", %{conn: conn, site: site} do
+      site_import = insert(:site_import, site: site)
+
+      populate_stats(site, site_import.id, [
+        # 2020-01-01 - only native data
+        build(:pageview, user_id: 12, timestamp: ~N[2020-01-01 00:00:00]),
+        build(:engagement, user_id: 12, timestamp: ~N[2020-01-01 00:01:00], scroll_depth: 20),
+        build(:pageview, user_id: 34, timestamp: ~N[2020-01-01 00:00:00]),
+        build(:engagement, user_id: 34, timestamp: ~N[2020-01-01 00:01:00], scroll_depth: 17),
+        build(:pageview, user_id: 34, timestamp: ~N[2020-01-01 00:02:00]),
+        build(:engagement, user_id: 34, timestamp: ~N[2020-01-01 00:03:00], scroll_depth: 60),
+        # 2020-01-02 - both imported and native data
+        build(:pageview, user_id: 56, timestamp: ~N[2020-01-02 00:00:00]),
+        build(:engagement, user_id: 56, timestamp: ~N[2020-01-02 00:01:00], scroll_depth: 20),
+        build(:imported_pages,
+          date: ~D[2020-01-02],
+          page: "/",
+          visitors: 1,
+          total_scroll_depth: 40,
+          total_scroll_depth_visits: 1
+        ),
+        # 2020-01-03 - only imported data
+        build(:imported_pages,
+          date: ~D[2020-01-03],
+          page: "/",
+          visitors: 1,
+          total_scroll_depth: 90,
+          total_scroll_depth_visits: 1
+        ),
+        build(:imported_pages, date: ~D[2020-01-03], page: "/", visitors: 100)
+      ])
+
+      filters = Jason.encode!([[:is, "event:page", ["/"]]])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=7d&date=2020-01-08&metric=scroll_depth&filters=#{filters}&with_imported=true"
+        )
+
+      assert %{"plot" => plot} = json_response(conn, 200)
+
+      assert plot == [40, 30, 90, nil, nil, nil, nil]
+    end
+  end
+
   describe "GET /api/stats/main-graph - conversion_rate plot" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "returns 400 when conversion rate is queried without a goal filter", %{
       conn: conn,
@@ -612,7 +747,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         build(:event, name: "Signup", timestamp: ~N[2021-01-31 00:00:00])
       ])
 
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -623,14 +758,14 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert %{"plot" => plot} = json_response(conn, 200)
       assert Enum.count(plot) == 31
 
-      assert List.first(plot) == 33.3
+      assert List.first(plot) == 33.33
       assert Enum.at(plot, 10) == 0.0
       assert List.last(plot) == 50.0
     end
   end
 
   describe "GET /api/stats/main-graph - events (total conversions) plot" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "returns 400 when the `events` metric is queried without a goal filter", %{
       conn: conn,
@@ -659,7 +794,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         build(:event, name: "Signup", user_id: 123, timestamp: ~N[2021-01-31 00:00:00])
       ])
 
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -692,7 +827,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         build(:event, name: "Signup", timestamp: ~N[2021-01-11 18:00:00])
       ])
 
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -712,17 +847,17 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       insert(:goal, site: site, event_name: "Signup")
 
       populate_stats(site, [
-        build(:event, name: "Different", timestamp: ~N[2020-01-10 00:00:00]),
+        build(:event, name: "Different", timestamp: ~N[2019-12-10 00:00:00]),
+        build(:event, name: "Signup", timestamp: ~N[2020-01-10 00:00:00]),
         build(:event, name: "Signup", timestamp: ~N[2020-02-10 00:00:00]),
         build(:event, name: "Signup", timestamp: ~N[2020-03-10 00:00:00]),
-        build(:event, name: "Signup", timestamp: ~N[2020-04-10 00:00:00]),
-        build(:pageview, timestamp: ~N[2021-05-10 00:00:00]),
-        build(:event, name: "Signup", timestamp: ~N[2021-06-11 04:00:00]),
-        build(:event, name: "Signup", timestamp: ~N[2021-07-11 00:00:00]),
-        build(:event, name: "Signup", timestamp: ~N[2021-08-11 00:00:00])
+        build(:pageview, timestamp: ~N[2021-04-10 00:00:00]),
+        build(:event, name: "Signup", timestamp: ~N[2021-05-11 04:00:00]),
+        build(:event, name: "Signup", timestamp: ~N[2021-06-11 00:00:00]),
+        build(:event, name: "Signup", timestamp: ~N[2021-07-11 00:00:00])
       ])
 
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
@@ -737,7 +872,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
   end
 
   describe "GET /api/stats/main-graph - bounce_rate plot" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "displays bounce_rate for a month", %{conn: conn, site: site} do
       populate_stats(site, [
@@ -801,7 +936,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
   end
 
   describe "GET /api/stats/main-graph - visit_duration plot" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "displays visit_duration for a month", %{conn: conn, site: site} do
       populate_stats(site, [
@@ -826,7 +961,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert %{"plot" => plot} = json_response(conn, 200)
 
       assert Enum.count(plot) == 31
-      assert List.first(plot) == 0
+      assert List.first(plot) == nil
       assert List.last(plot) == 300
     end
 
@@ -868,15 +1003,15 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
   end
 
   describe "GET /api/stats/main-graph - varying intervals" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "displays visitors for 6mo on a day scale", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2020-12-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2020-12-15 00:00:00]),
+        build(:pageview, timestamp: ~N[2020-12-15 00:00:00]),
         build(:pageview, timestamp: ~N[2021-01-15 00:00:00]),
-        build(:pageview, timestamp: ~N[2021-01-15 00:00:00]),
-        build(:pageview, timestamp: ~N[2021-02-15 00:00:00]),
-        build(:pageview, timestamp: ~N[2021-06-30 01:00:00])
+        build(:pageview, timestamp: ~N[2021-05-31 01:00:00])
       ])
 
       conn =
@@ -887,7 +1022,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
 
       assert %{"plot" => plot} = json_response(conn, 200)
 
-      assert Enum.count(plot) == 181
+      assert Enum.count(plot) == 182
       assert List.first(plot) == 1
       assert Enum.at(plot, 14) == 2
       assert Enum.at(plot, 45) == 1
@@ -1039,10 +1174,11 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
              }
     end
 
-    test "shows perfect week-split range on week scale with full week indicators", %{
-      conn: conn,
-      site: site
-    } do
+    test "shows perfect week-split range on week scale with full week indicators for custom period",
+         %{
+           conn: conn,
+           site: site
+         } do
       conn =
         get(
           conn,
@@ -1072,7 +1208,52 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
              }
     end
 
-    test "shows imperfect month-split period on month scale with full month indicators", %{
+    test "shows imperfect week-split for last 28d with full week indicators", %{
+      conn: conn,
+      site: site
+    } do
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=28d&metric=visitors&interval=week&date=2021-10-30"
+        )
+
+      assert %{"labels" => labels, "full_intervals" => full_intervals} = json_response(conn, 200)
+
+      assert labels == ["2021-10-02", "2021-10-04", "2021-10-11", "2021-10-18", "2021-10-25"]
+
+      assert full_intervals == %{
+               "2021-10-02" => false,
+               "2021-10-04" => true,
+               "2021-10-11" => true,
+               "2021-10-18" => true,
+               "2021-10-25" => false
+             }
+    end
+
+    test "shows perfect week-split for last 28d with full week indicators", %{
+      conn: conn,
+      site: site
+    } do
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=28d&date=2021-02-08&metric=visitors&interval=week"
+        )
+
+      assert %{"labels" => labels, "full_intervals" => full_intervals} = json_response(conn, 200)
+
+      assert labels == ["2021-01-11", "2021-01-18", "2021-01-25", "2021-02-01"]
+
+      assert full_intervals == %{
+               "2021-01-11" => true,
+               "2021-01-18" => true,
+               "2021-01-25" => true,
+               "2021-02-01" => true
+             }
+    end
+
+    test "shows imperfect month-split for custom period with full month indicators", %{
       conn: conn,
       site: site
     } do
@@ -1091,6 +1272,49 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
                "2021-10-01" => true,
                "2021-11-01" => true,
                "2021-12-01" => false
+             }
+    end
+
+    test "shows imperfect month-split for last 91d with full month indicators", %{
+      conn: conn,
+      site: site
+    } do
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=91d&metric=visitors&interval=month&date=2021-12-13"
+        )
+
+      assert %{"labels" => labels, "full_intervals" => full_intervals} = json_response(conn, 200)
+
+      assert labels == ["2021-09-01", "2021-10-01", "2021-11-01", "2021-12-01"]
+
+      assert full_intervals == %{
+               "2021-09-01" => false,
+               "2021-10-01" => true,
+               "2021-11-01" => true,
+               "2021-12-01" => false
+             }
+    end
+
+    test "shows perfect month-split for last 91d with full month indicators", %{
+      conn: conn,
+      site: site
+    } do
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=91d&metric=visitors&interval=month&date=2021-12-01"
+        )
+
+      assert %{"labels" => labels, "full_intervals" => full_intervals} = json_response(conn, 200)
+
+      assert labels == ["2021-09-01", "2021-10-01", "2021-11-01"]
+
+      assert full_intervals == %{
+               "2021-09-01" => true,
+               "2021-10-01" => true,
+               "2021-11-01" => true
              }
     end
 
@@ -1115,10 +1339,99 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
 
       assert Enum.at(plot, Enum.find_index(labels, &(&1 == "2023-03-01 12:00:00"))) == 1
     end
+
+    test "trims hourly relative date range", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, timestamp: ~N[2021-01-08 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-08 06:05:00]),
+        build(:pageview, timestamp: ~N[2021-01-08 08:59:00]),
+        build(:pageview, timestamp: ~N[2021-01-08 23:59:00])
+      ])
+
+      Plausible.Stats.Query.Test.fix_now(~U[2021-01-08 08:05:00Z])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=day&metric=visitors&date=2021-01-08&interval=hour"
+        )
+
+      assert_matches %{
+                       "labels" => [
+                         "2021-01-08 00:00:00",
+                         "2021-01-08 01:00:00",
+                         "2021-01-08 02:00:00",
+                         "2021-01-08 03:00:00",
+                         "2021-01-08 04:00:00",
+                         "2021-01-08 05:00:00",
+                         "2021-01-08 06:00:00",
+                         "2021-01-08 07:00:00",
+                         "2021-01-08 08:00:00"
+                       ],
+                       "plot" => [1, 0, 0, 0, 0, 0, 1, 0, 1]
+                     } = json_response(conn, 200)
+    end
+
+    test "trims monthly relative date range", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-05 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-07 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-31 00:00:00])
+      ])
+
+      Plausible.Stats.Query.Test.fix_now(~U[2021-01-07 12:00:00Z])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=month&metric=visitors&date=2021-01-07&interval=day"
+        )
+
+      assert_matches %{
+                       "labels" => [
+                         "2021-01-01",
+                         "2021-01-02",
+                         "2021-01-03",
+                         "2021-01-04",
+                         "2021-01-05",
+                         "2021-01-06",
+                         "2021-01-07"
+                       ],
+                       "plot" => [1, 0, 0, 0, 1, 0, 1]
+                     } = json_response(conn, 200)
+    end
+
+    test "trims yearly relative date range", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-05 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-30 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-31 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-02-01 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-02-09 00:00:00])
+      ])
+
+      Plausible.Stats.Query.Test.fix_now(~U[2021-02-07 12:00:00Z])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=year&metric=visitors&date=2021-02-07&interval=month"
+        )
+
+      assert_matches %{
+                       "labels" => [
+                         "2021-01-01",
+                         "2021-02-01"
+                       ],
+                       "plot" => [4, 1]
+                     } = json_response(conn, 200)
+    end
   end
 
   describe "GET /api/stats/main-graph - comparisons" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "returns past month stats when period=30d and comparison=previous_period", %{
       conn: conn,
@@ -1130,14 +1443,14 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert %{"labels" => labels, "comparison_labels" => comparison_labels} =
                json_response(conn, 200)
 
-      {:ok, first} = Timex.today() |> Timex.shift(days: -30) |> Timex.format("{ISOdate}")
-      {:ok, last} = Timex.today() |> Timex.format("{ISOdate}")
+      first = Date.utc_today() |> Date.shift(day: -30) |> Date.to_iso8601()
+      last = Date.utc_today() |> Date.shift(day: -1) |> Date.to_iso8601()
 
       assert List.first(labels) == first
       assert List.last(labels) == last
 
-      {:ok, first} = Timex.today() |> Timex.shift(days: -61) |> Timex.format("{ISOdate}")
-      {:ok, last} = Timex.today() |> Timex.shift(days: -31) |> Timex.format("{ISOdate}")
+      first = Date.utc_today() |> Date.shift(day: -60) |> Date.to_iso8601()
+      last = Date.utc_today() |> Date.shift(day: -31) |> Date.to_iso8601()
 
       assert List.first(comparison_labels) == first
       assert List.last(comparison_labels) == last
@@ -1222,22 +1535,6 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert 2 == Enum.sum(comparison_plot)
     end
 
-    test "bugfix: don't crash when timezone gap occurs", %{conn: conn, user: user} do
-      site = insert(:site, members: [user], timezone: "America/Santiago")
-
-      populate_stats(site, [
-        build(:pageview, timestamp: relative_time(minutes: -5))
-      ])
-
-      conn =
-        get(
-          conn,
-          "/api/stats/#{site.domain}/main-graph?period=custom&from=2022-09-11&to=2022-09-21&date=2023-03-15&with_imported=true"
-        )
-
-      assert %{"plot" => _} = json_response(conn, 200)
-    end
-
     test "does not return imported data when with_imported is set to false when comparing", %{
       conn: conn,
       site: site
@@ -1274,25 +1571,123 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         build(:pageview, timestamp: ~N[2021-01-08 00:01:00])
       ])
 
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-14&comparison=previous_period&metric=conversion_rate&filters=#{filters}"
+          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-15&comparison=previous_period&metric=conversion_rate&filters=#{filters}"
         )
 
       assert %{"plot" => this_week_plot, "comparison_plot" => last_week_plot} =
                json_response(conn, 200)
 
       assert this_week_plot == [50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-      assert last_week_plot == [33.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      assert last_week_plot == [33.33, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    end
+
+    test "does not trim hourly relative date range when comparing", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview, timestamp: ~N[2021-01-08 00:00:00]),
+        build(:pageview, timestamp: ~N[2021-01-08 06:05:00]),
+        build(:pageview, timestamp: ~N[2021-01-08 08:59:00]),
+        build(:pageview, timestamp: ~N[2021-01-08 23:59:00])
+      ])
+
+      Plausible.Stats.Query.Test.fix_now(~U[2021-01-08 08:05:00Z])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/main-graph?period=day&metric=visitors&date=2021-01-08&interval=hour&comparison=previous_period"
+        )
+
+      assert_matches %{
+                       "labels" => [
+                         "2021-01-08 00:00:00",
+                         "2021-01-08 01:00:00",
+                         "2021-01-08 02:00:00",
+                         "2021-01-08 03:00:00",
+                         "2021-01-08 04:00:00",
+                         "2021-01-08 05:00:00",
+                         "2021-01-08 06:00:00",
+                         "2021-01-08 07:00:00",
+                         "2021-01-08 08:00:00",
+                         "2021-01-08 09:00:00",
+                         "2021-01-08 10:00:00",
+                         "2021-01-08 11:00:00",
+                         "2021-01-08 12:00:00",
+                         "2021-01-08 13:00:00",
+                         "2021-01-08 14:00:00",
+                         "2021-01-08 15:00:00",
+                         "2021-01-08 16:00:00",
+                         "2021-01-08 17:00:00",
+                         "2021-01-08 18:00:00",
+                         "2021-01-08 19:00:00",
+                         "2021-01-08 20:00:00",
+                         "2021-01-08 21:00:00",
+                         "2021-01-08 22:00:00",
+                         "2021-01-08 23:00:00"
+                       ],
+                       "plot" => [
+                         1,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         1,
+                         0,
+                         1,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         1
+                       ],
+                       "comparison_plot" => [
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0,
+                         0
+                       ]
+                     } = json_response(conn, 200)
     end
   end
 
   describe "GET /api/stats/main-graph - total_revenue plot" do
     @describetag :ee_only
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "plots total_revenue for a month", %{conn: conn, site: site} do
       insert(:goal, site: site, event_name: "Payment", currency: "USD")
@@ -1324,7 +1719,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "Payment"})
+      filters = Jason.encode!([[:is, "event:goal", ["Payment"]]])
 
       conn =
         get(
@@ -1335,37 +1730,37 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert %{"plot" => plot} = json_response(conn, 200)
 
       assert plot == [
-               13.29,
-               0.0,
-               0.0,
-               0.0,
-               19.9,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               30.31
+               %{"currency" => "USD", "long" => "$13.29", "short" => "$13.3", "value" => 13.29},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$19.90", "short" => "$19.9", "value" => 19.9},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$30.31", "short" => "$30.3", "value" => 30.31}
              ]
     end
 
@@ -1410,24 +1805,41 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "PaymentUSD"})
+      filters = Jason.encode!([[:is, "event:goal", ["PaymentUSD"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-14&metric=total_revenue&filters=#{filters}&comparison=previous_period"
+          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-15&metric=total_revenue&filters=#{filters}&comparison=previous_period"
         )
 
       assert %{"plot" => plot, "comparison_plot" => prev} = json_response(conn, 200)
 
-      assert plot == [0.0, 0.0, 10.31, 0.0, 30.0, 0.0, 0.0]
-      assert prev == [13.29, 0.0, 0.0, 0.0, 19.9, 0.0, 0.0]
+      assert plot == [
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$10.31", "short" => "$10.3", "value" => 10.31},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$30.00", "short" => "$30.0", "value" => 30.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0}
+             ]
+
+      assert prev == [
+               %{"currency" => "USD", "long" => "$13.29", "short" => "$13.3", "value" => 13.29},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$19.90", "short" => "$19.9", "value" => 19.9},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0}
+             ]
     end
   end
 
   describe "GET /api/stats/main-graph - average_revenue plot" do
     @describetag :ee_only
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "plots total_revenue for a month", %{conn: conn, site: site} do
       insert(:goal, site: site, event_name: "Payment", currency: "USD")
@@ -1465,7 +1877,7 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "Payment"})
+      filters = Jason.encode!([[:is, "event:goal", ["Payment"]]])
 
       conn =
         get(
@@ -1476,37 +1888,37 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert %{"plot" => plot} = json_response(conn, 200)
 
       assert plot == [
-               31.895,
-               0.0,
-               0.0,
-               0.0,
-               19.9,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               0.0,
-               15.155
+               %{"currency" => "USD", "long" => "$31.90", "short" => "$31.9", "value" => 31.895},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$19.90", "short" => "$19.9", "value" => 19.9},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$15.16", "short" => "$15.2", "value" => 15.155}
              ]
     end
 
@@ -1551,23 +1963,40 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "PaymentUSD"})
+      filters = Jason.encode!([[:is, "event:goal", ["PaymentUSD"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-14&metric=average_revenue&filters=#{filters}&comparison=previous_period"
+          "/api/stats/#{site.domain}/main-graph?period=7d&date=2021-01-15&metric=average_revenue&filters=#{filters}&comparison=previous_period"
         )
 
       assert %{"plot" => plot, "comparison_plot" => prev} = json_response(conn, 200)
 
-      assert plot == [0.0, 0.0, 10.31, 0.0, 15.0, 0.0, 0.0]
-      assert prev == [13.29, 0.0, 0.0, 0.0, 19.9, 0.0, 0.0]
+      assert plot == [
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$10.31", "short" => "$10.3", "value" => 10.31},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$15.00", "short" => "$15.0", "value" => 15.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0}
+             ]
+
+      assert prev == [
+               %{"currency" => "USD", "long" => "$13.29", "short" => "$13.3", "value" => 13.29},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$19.90", "short" => "$19.9", "value" => 19.9},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0},
+               %{"currency" => "USD", "long" => "$0.00", "short" => "$0.0", "value" => 0.0}
+             ]
     end
   end
 
   describe "present_index" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "exists for a date range that includes the current day", %{conn: conn, site: site} do
       populate_stats(site, [
@@ -1602,6 +2031,24 @@ defmodule PlausibleWeb.Api.StatsController.MainGraphTest do
       assert %{"present_index" => present_index} = json_response(conn, 200)
 
       refute present_index
+    end
+
+    for period <- ["7d", "28d", "30d", "91d"] do
+      test "#{period} period does not include today", %{conn: conn, site: site} do
+        today = "2021-01-01"
+        yesterday = "2020-12-31"
+
+        conn =
+          get(
+            conn,
+            "/api/stats/#{site.domain}/main-graph?period=#{unquote(period)}&date=#{today}&metric=pageviews"
+          )
+
+        assert %{"labels" => labels, "present_index" => present_index} = json_response(conn, 200)
+
+        refute present_index
+        assert List.last(labels) == yesterday
+      end
     end
   end
 end

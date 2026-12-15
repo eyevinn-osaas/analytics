@@ -1,6 +1,5 @@
 defmodule Plausible.HelpScoutTest do
   use Plausible.DataCase, async: true
-  use Plausible
 
   @moduletag :ee_only
 
@@ -8,6 +7,8 @@ defmodule Plausible.HelpScoutTest do
     alias Plausible.Billing.Subscription
     alias Plausible.HelpScout
     alias Plausible.Repo
+
+    alias PlausibleWeb.Router.Helpers, as: Routes
 
     require Plausible.Billing.Subscription.Status
 
@@ -54,13 +55,11 @@ defmodule Plausible.HelpScoutTest do
 
     describe "get_details_for_customer/2" do
       test "returns details for user on trial" do
-        %{id: user_id, email: email} = insert(:user)
+        %{email: email} = user = new_user(trial_expiry_date: Date.utc_today())
         stub_help_scout_requests(email)
+        team = team_of(user)
 
-        crm_url = "#{PlausibleWeb.Endpoint.url()}/crm/auth/user/#{user_id}"
-
-        owned_sites_url =
-          "#{PlausibleWeb.Endpoint.url()}/crm/sites/site?search=#{URI.encode_www_form(email)}"
+        crm_url = Routes.customer_support_team_url(PlausibleWeb.Endpoint, :show, team.id)
 
         assert {:ok,
                 %{
@@ -68,13 +67,12 @@ defmodule Plausible.HelpScoutTest do
                   status_label: "Trial",
                   plan_link: "#",
                   plan_label: "None",
-                  sites_count: 0,
-                  sites_link: ^owned_sites_url
+                  sites_count: 0
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user without trial or subscription" do
-        %{email: email} = insert(:user, trial_expiry_date: nil)
+        %{email: email} = new_user(trial_expiry_date: nil)
         stub_help_scout_requests(email)
 
         assert {:ok,
@@ -87,7 +85,9 @@ defmodule Plausible.HelpScoutTest do
       end
 
       test "returns for user with trial expired" do
-        %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        %{email: email} =
+          new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
+
         stub_help_scout_requests(email)
 
         assert {:ok,
@@ -100,10 +100,15 @@ defmodule Plausible.HelpScoutTest do
       end
 
       test "returns for user with paid subscription on standard plan" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        %{paddle_subscription_id: paddle_subscription_id} =
-          insert(:subscription, user: user, paddle_plan_id: @v4_business_monthly_plan_id)
+        subscribe_to_plan(user, @v4_business_monthly_plan_id)
+
+        paddle_subscription_id =
+          user
+          |> team_of(with_subscription?: true)
+          |> Map.fetch!(:subscription)
+          |> Map.fetch!(:paddle_subscription_id)
 
         stub_help_scout_requests(email)
 
@@ -115,15 +120,20 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Paid",
                   plan_link: ^plan_link,
-                  plan_label: "10k Plan (€10 monthly)"
+                  plan_label: "10k Plan (€19 monthly)"
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user with paid subscription on standard yearly plan" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        %{paddle_subscription_id: paddle_subscription_id} =
-          insert(:subscription, user: user, paddle_plan_id: @v4_business_yearly_plan_id)
+        subscribe_to_plan(user, @v4_business_yearly_plan_id)
+
+        paddle_subscription_id =
+          user
+          |> team_of(with_subscription?: true)
+          |> Map.fetch!(:subscription)
+          |> Map.fetch!(:paddle_subscription_id)
 
         stub_help_scout_requests(email)
 
@@ -135,14 +145,14 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Paid",
                   plan_link: ^plan_link,
-                  plan_label: "10k Plan (€100 yearly)"
+                  plan_label: "10k Plan (€190 yearly)"
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user with paid subscription on free 10k plan" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        insert(:subscription, user: user, paddle_plan_id: "free_10k")
+        subscribe_to_plan(user, "free_10k")
 
         stub_help_scout_requests(email)
 
@@ -156,15 +166,11 @@ defmodule Plausible.HelpScoutTest do
       end
 
       test "returns for user with paid subscription on enterprise plan" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        ep =
-          insert(:enterprise_plan,
-            features: [Plausible.Billing.Feature.StatsAPI],
-            user_id: user.id
-          )
-
-        insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
+        subscribe_to_enterprise_plan(user,
+          features: [Plausible.Billing.Feature.StatsAPI]
+        )
 
         stub_help_scout_requests(email)
 
@@ -173,21 +179,17 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Paid",
                   plan_link: _,
-                  plan_label: "1M Enterprise Plan (€10 monthly)"
+                  plan_label: "1M Enterprise Plan (€123 monthly)"
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user with paid subscription on yearly enterprise plan" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        ep =
-          insert(:enterprise_plan,
-            features: [Plausible.Billing.Feature.StatsAPI],
-            user_id: user.id,
-            billing_interval: :yearly
-          )
-
-        insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
+        subscribe_to_enterprise_plan(user,
+          features: [Plausible.Billing.Feature.StatsAPI],
+          billing_interval: :yearly
+        )
 
         stub_help_scout_requests(email)
 
@@ -196,17 +198,15 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Paid",
                   plan_link: _,
-                  plan_label: "1M Enterprise Plan (€10 yearly)"
+                  plan_label: "1M Enterprise Plan (€123 yearly)"
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user with subscription pending cancellation" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        insert(:subscription,
-          user: user,
-          status: Subscription.Status.deleted(),
-          paddle_plan_id: @v4_business_monthly_plan_id
+        subscribe_to_plan(user, @v4_business_monthly_plan_id,
+          status: Subscription.Status.deleted()
         )
 
         stub_help_scout_requests(email)
@@ -216,17 +216,15 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Pending cancellation",
                   plan_link: _,
-                  plan_label: "10k Plan (€10 monthly)"
+                  plan_label: "10k Plan (€19 monthly)"
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user with canceled subscription" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        insert(:subscription,
-          user: user,
+        subscribe_to_plan(user, @v4_business_monthly_plan_id,
           status: Subscription.Status.deleted(),
-          paddle_plan_id: @v4_business_monthly_plan_id,
           next_bill_date: Date.add(Date.utc_today(), -1)
         )
 
@@ -237,17 +235,15 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Canceled",
                   plan_link: _,
-                  plan_label: "10k Plan (€10 monthly)"
+                  plan_label: "10k Plan (€19 monthly)"
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user with paused subscription" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        insert(:subscription,
-          user: user,
-          status: Subscription.Status.paused(),
-          paddle_plan_id: @v4_business_monthly_plan_id
+        subscribe_to_plan(user, @v4_business_monthly_plan_id,
+          status: Subscription.Status.paused()
         )
 
         stub_help_scout_requests(email)
@@ -257,16 +253,16 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Paused",
                   plan_link: _,
-                  plan_label: "10k Plan (€10 monthly)"
+                  plan_label: "10k Plan (€19 monthly)"
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns for user with locked site" do
-        user = %{email: email} = insert(:user, trial_expiry_date: Date.add(Date.utc_today(), -1))
+        user = %{email: email} = new_user(trial_expiry_date: Date.add(Date.utc_today(), -1))
 
-        insert(:site, members: [user], locked: true)
-
-        insert(:subscription, user: user, paddle_plan_id: @v4_business_monthly_plan_id)
+        site = new_site(owner: user)
+        site.team |> Ecto.Changeset.change(locked: true) |> Repo.update!()
+        subscribe_to_plan(user, @v4_business_monthly_plan_id)
 
         stub_help_scout_requests(email)
 
@@ -275,13 +271,13 @@ defmodule Plausible.HelpScoutTest do
                   status_link: _,
                   status_label: "Dashboard locked",
                   plan_link: _,
-                  plan_label: "10k Plan (€10 monthly)",
+                  plan_label: "10k Plan (€19 monthly)",
                   sites_count: 1
                 }} = HelpScout.get_details_for_customer("500")
       end
 
       test "returns error when no matching user found in database" do
-        insert(:user)
+        new_user()
 
         stub_help_scout_requests("another@example.com")
 
@@ -329,7 +325,7 @@ defmodule Plausible.HelpScoutTest do
       end
 
       test "uses existing access token when available" do
-        %{email: email} = insert(:user)
+        %{email: email} = new_user()
         now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
         Repo.insert_all("help_scout_credentials", [
@@ -359,7 +355,7 @@ defmodule Plausible.HelpScoutTest do
       end
 
       test "refreshes token on expiry" do
-        %{email: email} = insert(:user)
+        %{email: email} = new_user()
         now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
         Repo.insert_all("help_scout_credentials", [
@@ -407,12 +403,11 @@ defmodule Plausible.HelpScoutTest do
 
     describe "get_details_for_emails/2" do
       test "returns details for user and persists mapping" do
-        %{id: user_id, email: email} = insert(:user)
+        %{email: email} = user = new_user(trial_expiry_date: Date.utc_today())
 
-        crm_url = "#{PlausibleWeb.Endpoint.url()}/crm/auth/user/#{user_id}"
+        team = team_of(user)
 
-        owned_sites_url =
-          "#{PlausibleWeb.Endpoint.url()}/crm/sites/site?search=#{URI.encode_www_form(email)}"
+        crm_url = Routes.customer_support_team_url(PlausibleWeb.Endpoint, :show, team.id)
 
         assert {:ok,
                 %{
@@ -420,16 +415,16 @@ defmodule Plausible.HelpScoutTest do
                   status_label: "Trial",
                   plan_link: "#",
                   plan_label: "None",
-                  sites_count: 0,
-                  sites_link: ^owned_sites_url
+                  sites_count: 0
                 }} = HelpScout.get_details_for_emails([email], "123")
 
         assert {:ok, ^email} = HelpScout.lookup_mapping("123")
       end
 
       test "updates mapping if one already exists" do
-        user = insert(:user)
-        %{email: new_email} = insert(:user)
+        user = new_user()
+        %{email: new_email} = new_user()
+
         HelpScout.set_mapping("123", user.email)
 
         assert {:ok, _} = HelpScout.get_details_for_emails([new_email], "123")
@@ -437,17 +432,17 @@ defmodule Plausible.HelpScoutTest do
       end
 
       test "picks the match with largest number of owned sites" do
-        user1 = insert(:user)
-        insert(:site, members: [user1])
-        insert(:site_membership, site: build(:site), user: user1, role: :viewer)
-        insert(:site_membership, site: build(:site), user: user1, role: :admin)
-        user2 = insert(:user)
-        insert_list(2, :site, members: [user2])
+        user1 = new_user()
+        new_site(owner: user1)
+        add_guest(new_site(), user: user1, role: :viewer)
+        add_guest(new_site(), user: user1, role: :editor)
 
-        crm_url = "#{PlausibleWeb.Endpoint.url()}/crm/auth/user/#{user2.id}"
+        user2 = new_user()
+        new_site(owner: user2)
+        new_site(owner: user2)
+        team2 = team_of(user2)
 
-        owned_sites_url =
-          "#{PlausibleWeb.Endpoint.url()}/crm/sites/site?search=#{URI.encode_www_form(user2.email)}"
+        crm_url = Routes.customer_support_team_url(PlausibleWeb.Endpoint, :show, team2.id)
 
         assert {:ok,
                 %{
@@ -455,8 +450,7 @@ defmodule Plausible.HelpScoutTest do
                   status_label: "Trial",
                   plan_link: "#",
                   plan_label: "None",
-                  sites_count: 2,
-                  sites_link: ^owned_sites_url
+                  sites_count: 2
                 }} = HelpScout.get_details_for_emails([user1.email, user2.email], "123")
 
         user2_email = user2.email
@@ -473,14 +467,17 @@ defmodule Plausible.HelpScoutTest do
 
     describe "search_users/2" do
       test "lists matching users by email or site domain ordered by site counts" do
-        user1 = insert(:user, email: "user1@match.example.com")
+        user1 = new_user(email: "user1@match.example.com")
 
-        user2 = insert(:user, email: "user2@match.example.com")
-        insert(:site, members: [user2])
+        user2 = new_user(email: "user2@match.example.com")
+        new_site(owner: user2)
 
-        user3 = insert(:user, email: "user3@umatched.example.com")
-        insert(:site, members: [user3])
-        insert(:site, domain: "big.match.example.com/hit", members: [user3])
+        user3 = new_user(email: "user3@umatched.example.com")
+        new_site(owner: user3)
+        new_site(domain: "big.match.example.com/hit", owner: user3)
+
+        # excluded
+        new_site(domain: "consolidated.example.com", owner: user3, consolidated: true)
 
         assert HelpScout.search_users("match.example.co", "123") == [
                  %{email: user3.email, sites_count: 2},

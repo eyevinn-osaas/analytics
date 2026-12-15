@@ -7,12 +7,19 @@ defmodule PlausibleWeb.Live.RegisterForm do
 
   alias Plausible.Auth
   alias Plausible.Repo
+  alias Plausible.Teams
 
   def mount(params, _session, socket) do
     socket =
-      assign_new(socket, :invitation, fn ->
+      socket
+      |> assign_new(:invitation, fn ->
         if invitation_id = params["invitation_id"] do
-          Repo.get_by(Auth.Invitation, invitation_id: invitation_id)
+          find_by_id_unified(invitation_id)
+        end
+      end)
+      |> assign_new(:team_identifier, fn %{invitation: invitation} ->
+        if invitation do
+          invitation.team_identifier
         end
       end)
 
@@ -41,11 +48,11 @@ defmodule PlausibleWeb.Live.RegisterForm do
   def render(%{invitation_expired: true} = assigns) do
     ~H"""
     <div class="mx-auto mt-6 text-center dark:text-gray-300">
-      <h1 class="text-3xl font-black"><%= Plausible.product_name() %></h1>
+      <h1 class="text-3xl font-black">{Plausible.product_name()}</h1>
       <div class="text-xl font-medium">Lightweight and privacy-friendly web analytics</div>
     </div>
 
-    <div class="w-full max-w-md mx-auto bg-white dark:bg-gray-800 shadow-md rounded px-8 py-6 mb-4 mt-8">
+    <div class="w-full max-w-md mx-auto bg-white dark:bg-gray-800 shadow-md rounded-sm px-8 py-6 mb-4 mt-8">
       <h2 class="text-xl font-black dark:text-gray-100">Invitation expired</h2>
 
       <p class="mt-4">
@@ -62,7 +69,7 @@ defmodule PlausibleWeb.Live.RegisterForm do
     <div class="mx-auto text-center dark:text-gray-300">
       <h1 class="text-3xl font-black">
         <%= if ce?() or @live_action == :register_from_invitation_form do %>
-          Register your <%= Plausible.product_name() %> account
+          Register your {Plausible.product_name()} account
         <% else %>
           Register your 30-day free trial
         <% end %>
@@ -99,6 +106,12 @@ defmodule PlausibleWeb.Live.RegisterForm do
         phx-trigger-action={@trigger_submit}
       >
         <input name="user[register_action]" type="hidden" value={@live_action} />
+        <input
+          :if={@team_identifier}
+          name="user[team_identifier]"
+          type="hidden"
+          value={@team_identifier}
+        />
 
         <%= if @invitation do %>
           <.email_input field={f[:email]} for_invitation={true} />
@@ -120,7 +133,7 @@ defmodule PlausibleWeb.Live.RegisterForm do
               field={f[:password]}
               strength={@password_strength}
               phx-debounce={200}
-              class="dark:bg-gray-900 shadow-sm focus:ring-indigo-500 focus:border-indigo-500 block w-full border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-300"
+              class="dark:bg-gray-900 shadow-xs focus:ring-indigo-500 focus:border-indigo-500 block w-full border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-300"
             />
           </div>
         </div>
@@ -138,7 +151,7 @@ defmodule PlausibleWeb.Live.RegisterForm do
               autocomplete="new-password"
               field={f[:password_confirmation]}
               phx-debounce={200}
-              class="dark:bg-gray-900 shadow-sm focus:ring-indigo-500 focus:border-indigo-500 block w-full border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-300"
+              class="dark:bg-gray-900 shadow-xs focus:ring-indigo-500 focus:border-indigo-500 block w-full border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-300"
             />
           </div>
         </div>
@@ -154,7 +167,7 @@ defmodule PlausibleWeb.Live.RegisterForm do
             </div>
             <%= if @captcha_error do %>
               <div class="text-red-500 text-xs italic mt-3" x-data x-init="hcaptcha.reset()">
-                <%= @captcha_error %>
+                {@captcha_error}
               </div>
             <% end %>
             <script
@@ -175,10 +188,10 @@ defmodule PlausibleWeb.Live.RegisterForm do
             "Start my free trial"
           end %>
         <.button id="register" disabled={@disable_submit} type="submit" class="mt-4 w-full">
-          <%= submit_text %>
+          {submit_text}
         </.button>
 
-        <p class="text-center text-gray-600 dark:text-gray-500  mt-4">
+        <p class="text-center text-gray-600 dark:text-gray-500 mt-4">
           Already have an account?
           <.styled_link href="/login">
             Log in
@@ -200,7 +213,7 @@ defmodule PlausibleWeb.Live.RegisterForm do
           field={@field}
           placeholder="Jane Doe"
           phx-debounce={200}
-          class="dark:bg-gray-900 shadow-sm focus:ring-indigo-500 focus:border-indigo-500 block w-full border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-300"
+          class="dark:bg-gray-900 shadow-xs focus:ring-indigo-500 focus:border-indigo-500 block w-full border-gray-300 dark:border-gray-500 rounded-md dark:text-gray-300"
         />
       </div>
     </div>
@@ -283,13 +296,9 @@ defmodule PlausibleWeb.Live.RegisterForm do
         |> Map.put("email", invitation.email)
         |> Auth.User.new()
 
-      user =
-        case invitation.role do
-          :owner -> user
-          _ -> Plausible.Auth.User.remove_trial_expiry(user)
-        end
+      with_team? = invitation.type == :site_transfer
 
-      add_user(socket, user)
+      add_user(socket, user, with_team?: with_team?)
     else
       {:noreply, assign(socket, :captcha_error, "Please complete the captcha to register")}
     end
@@ -310,20 +319,10 @@ defmodule PlausibleWeb.Live.RegisterForm do
     {:noreply, assign(socket, trigger_submit: true)}
   end
 
-  defp add_user(socket, user) do
+  defp add_user(socket, user, opts \\ []) do
     result =
       Repo.transaction(fn ->
-        case Repo.insert(user) do
-          {:ok, user} when not is_nil(user.trial_expiry_date) ->
-            Plausible.Teams.get_or_create(user)
-            user
-
-          {:ok, user} ->
-            user
-
-          {:error, reason} ->
-            Repo.rollback(reason)
-        end
+        do_add_user(user, opts)
       end)
 
     case result do
@@ -342,6 +341,94 @@ defmodule PlausibleWeb.Live.RegisterForm do
          assign(socket,
            form: to_form(Map.put(changeset, :action, :validate))
          )}
+    end
+  end
+
+  defp do_add_user(user, opts) do
+    case Repo.insert(user) do
+      {:ok, user} ->
+        if opts[:with_team?] do
+          {:ok, _} = Plausible.Teams.get_or_create(user)
+        end
+
+        user
+
+      {:error, reason} ->
+        Repo.rollback(reason)
+    end
+  end
+
+  defp find_by_id_unified(invitation_or_transfer_id) do
+    result =
+      with {:error, :invitation_not_found} <-
+             find_team_invitation_by_id_unified(invitation_or_transfer_id),
+           {:error, :invitation_not_found} <-
+             find_invitation_by_id_unified(invitation_or_transfer_id) do
+        find_transfer_by_id_unified(invitation_or_transfer_id)
+      end
+
+    case result do
+      {:error, :invitation_not_found} -> nil
+      {:ok, unified} -> unified
+    end
+  end
+
+  defp find_team_invitation_by_id_unified(id) do
+    invitation =
+      Teams.Invitation
+      |> Repo.get_by(invitation_id: id)
+      |> Repo.preload(:team)
+
+    case invitation do
+      nil ->
+        {:error, :invitation_not_found}
+
+      team_invitation ->
+        {:ok,
+         %{
+           type: :team_invitation,
+           email: team_invitation.email,
+           team_identifier: team_invitation.team.identifier
+         }}
+    end
+  end
+
+  defp find_invitation_by_id_unified(id) do
+    invitation =
+      Teams.GuestInvitation
+      |> Repo.get_by(invitation_id: id)
+      |> Repo.preload(:team_invitation)
+
+    case invitation do
+      nil ->
+        {:error, :invitation_not_found}
+
+      guest_invitation ->
+        {:ok,
+         %{
+           type: :guest_invitation,
+           email: guest_invitation.team_invitation.email,
+           team_identifier: nil
+         }}
+    end
+  end
+
+  defp find_transfer_by_id_unified(id) do
+    transfer =
+      Teams.SiteTransfer
+      |> Repo.get_by(transfer_id: id)
+
+    case transfer do
+      nil ->
+        {:error, :invitation_not_found}
+
+      transfer ->
+        {:ok,
+         %{
+           type: :site_transfer,
+           email: transfer.email,
+           team_identifier: nil
+         }}
     end
   end
 end

@@ -8,32 +8,34 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
   import Plausible.Stats.Imported
   import Plausible.Stats.Util
 
-  alias Plausible.Stats.{Filters, Query, QueryOptimizer, TableDecider, SQL}
+  alias Plausible.Stats.{Query, QueryOptimizer, TableDecider, SQL}
   alias Plausible.Stats.SQL.Expression
+  alias Plausible.Stats.Legacy.TimeOnPage
 
   require Plausible.Stats.SQL.Expression
 
   def build(query, site) do
-    {event_query, sessions_query} = QueryOptimizer.split(query)
-
-    event_q = build_events_query(site, event_query)
-    sessions_q = build_sessions_query(site, sessions_query)
-
-    join_query_results(
-      {event_q, event_query},
-      {sessions_q, sessions_query}
-    )
+    query
+    |> QueryOptimizer.split()
+    |> Enum.map(fn {table_type, table_query} ->
+      q = build_table_query(table_type, site, table_query)
+      {table_type, table_query, q}
+    end)
+    |> join_query_results(query)
+    |> build_order_by(query)
     |> paginate(query.pagination)
     |> select_total_rows(query.include.total_rows)
   end
 
-  defp build_events_query(_site, %Query{metrics: []}), do: nil
+  def build_order_by(q, query) do
+    Enum.reduce(query.order_by || [], q, &build_order_by(&2, query, &1))
+  end
 
-  defp build_events_query(site, events_query) do
+  defp build_table_query(:events, site, events_query) do
     q =
       from(
         e in "events_v2",
-        where: ^SQL.WhereBuilder.build(:events, site, events_query),
+        where: ^SQL.WhereBuilder.build(:events, events_query),
         select: ^select_event_metrics(events_query)
       )
 
@@ -42,22 +44,56 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
     end
 
     q
-    |> join_sessions_if_needed(site, events_query)
+    |> join_sessions_if_needed(events_query)
     |> build_group_by(:events, events_query)
-    |> merge_imported(site, events_query, events_query.metrics)
+    |> merge_imported(site, events_query)
     |> SQL.SpecialMetrics.add(site, events_query)
+    |> TimeOnPage.merge_legacy_time_on_page(events_query)
   end
 
-  defp join_sessions_if_needed(q, site, query) do
+  defp build_table_query(:sessions, site, sessions_query) do
+    q =
+      from(
+        e in "sessions_v2",
+        where: ^SQL.WhereBuilder.build(:sessions, sessions_query),
+        select: ^select_session_metrics(sessions_query)
+      )
+
+    on_ee do
+      q = Plausible.Stats.Sampling.add_query_hint(q, sessions_query)
+    end
+
+    q
+    |> join_events_if_needed(sessions_query)
+    |> build_group_by(:sessions, sessions_query)
+    |> merge_imported(site, sessions_query)
+    |> SQL.SpecialMetrics.add(site, sessions_query)
+  end
+
+  defp join_sessions_if_needed(q, query) do
     if TableDecider.events_join_sessions?(query) do
+      %{session: dimensions} = TableDecider.partition_dimensions(query)
+
       sessions_q =
         from(
           s in "sessions_v2",
-          where: ^SQL.WhereBuilder.build(:sessions, site, query),
+          where: ^SQL.WhereBuilder.build(:sessions, query),
           where: s.sign == 1,
           select: %{session_id: s.session_id},
           group_by: s.session_id
         )
+
+      # The session-only dimension columns are explicitly selected in joined
+      # sessions table. This enables combining session-only dimensions (entry
+      # and exit pages) with event-only metrics, like revenue.
+      sessions_q =
+        Enum.reduce(dimensions, sessions_q, fn dimension, acc ->
+          Plausible.Stats.SQL.Expression.select_dimension_internal(acc, dimension)
+        end)
+
+      on_ee do
+        sessions_q = Plausible.Stats.Sampling.add_query_hint(sessions_q, query)
+      end
 
       from(
         e in q,
@@ -69,32 +105,11 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
     end
   end
 
-  defp build_sessions_query(_site, %Query{metrics: []}), do: nil
-
-  defp build_sessions_query(site, sessions_query) do
-    q =
-      from(
-        e in "sessions_v2",
-        where: ^SQL.WhereBuilder.build(:sessions, site, sessions_query),
-        select: ^select_session_metrics(sessions_query)
-      )
-
-    on_ee do
-      q = Plausible.Stats.Sampling.add_query_hint(q, sessions_query)
-    end
-
-    q
-    |> join_events_if_needed(site, sessions_query)
-    |> build_group_by(:sessions, sessions_query)
-    |> merge_imported(site, sessions_query, sessions_query.metrics)
-    |> SQL.SpecialMetrics.add(site, sessions_query)
-  end
-
-  def join_events_if_needed(q, site, query) do
+  def join_events_if_needed(q, query) do
     if TableDecider.sessions_join_events?(query) do
       events_q =
         from(e in "events_v2",
-          where: ^SQL.WhereBuilder.build(:events, site, query),
+          where: ^SQL.WhereBuilder.build(:events, query),
           select: %{
             session_id: fragment("DISTINCT ?", e.session_id),
             _sample_factor: fragment("_sample_factor")
@@ -116,7 +131,7 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
 
   defp select_event_metrics(query) do
     query.metrics
-    |> Enum.map(&SQL.Expression.event_metric/1)
+    |> Enum.map(&SQL.Expression.event_metric(&1, query))
     |> Enum.reduce(%{}, &Map.merge/2)
   end
 
@@ -126,22 +141,44 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
     |> Enum.reduce(%{}, &Map.merge/2)
   end
 
-  defp build_group_by(q, table, query) do
-    Enum.reduce(query.dimensions, q, &dimension_group_by(&2, table, query, &1))
+  def build_group_by(q, :events, query) do
+    # Session-only dimensions are extracted from joined sessions table
+    %{session: session_only_dimensions} = TableDecider.partition_dimensions(query)
+    event_dimensions = query.dimensions -- session_only_dimensions
+
+    q =
+      Enum.reduce(event_dimensions, q, &dimension_group_by(&2, :events, query, &1))
+
+    Enum.reduce(
+      session_only_dimensions,
+      q,
+      &dimension_group_by_join(&2, query, &1)
+    )
   end
 
-  defp dimension_group_by(q, _table, query, "event:goal" = dimension) do
-    {events, page_regexes} = Filters.Utils.split_goals_query_expressions(query.preloaded_goals)
+  def build_group_by(q, :sessions, query) do
+    Enum.reduce(query.dimensions, q, &dimension_group_by(&2, :sessions, query, &1))
+  end
+
+  defp dimension_group_by_join(q, query, dimension) do
+    key = shortname(query, dimension)
+
+    q
+    |> Expression.select_dimension_from_join(key, dimension)
+    |> group_by([], selected_as(^key))
+  end
+
+  defp dimension_group_by(q, :events, query, "event:goal" = dimension) do
+    goal_join_data = Plausible.Stats.Goals.goal_join_data(query)
 
     from(e in q,
-      join: goal in Expression.event_goal_join(events, page_regexes),
+      join: goal in Expression.event_goal_join(goal_join_data),
       hints: "ARRAY",
       on: true,
       select_merge: %{
         ^shortname(query, dimension) => fragment("?", goal)
       },
-      group_by: goal,
-      where: goal != 0 and (e.name == "pageview" or goal < 0)
+      group_by: goal
     )
   end
 
@@ -153,11 +190,7 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
     |> group_by([], selected_as(^key))
   end
 
-  defp build_order_by(q, query) do
-    Enum.reduce(query.order_by || [], q, &build_order_by(&2, query, &1))
-  end
-
-  def build_order_by(q, query, {metric_or_dimension, order_direction}) do
+  defp build_order_by(q, query, {metric_or_dimension, order_direction}) do
     order_by(
       q,
       [t],
@@ -168,22 +201,24 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
     )
   end
 
-  defp join_query_results({nil, _}, {nil, _}), do: nil
+  # Only one table is being queried - skip joining!
+  defp join_query_results([{_table_type, _query, q}], _main_query), do: q
 
-  defp join_query_results({events_q, events_query}, {nil, _}),
-    do: events_q |> build_order_by(events_query)
+  # Multiple tables: join results based on dimensions, select metrics from each and the appropriate dimensions.
+  defp join_query_results(queries, main_query) do
+    queries
+    |> Enum.reduce(nil, fn
+      {_table_type, query, q}, nil ->
+        from(e in subquery(q))
+        |> select_join_metrics(query, query.metrics)
 
-  defp join_query_results({nil, events_query}, {sessions_q, _}),
-    do: sessions_q |> build_order_by(events_query)
-
-  defp join_query_results({events_q, events_query}, {sessions_q, sessions_query}) do
-    join(subquery(events_q), :left, [e], s in subquery(sessions_q),
-      on: ^build_group_by_join(events_query)
-    )
-    |> select_join_fields(events_query, events_query.dimensions, e)
-    |> select_join_fields(events_query, events_query.metrics, e)
-    |> select_join_fields(sessions_query, List.delete(sessions_query.metrics, :sample_percent), s)
-    |> build_order_by(events_query)
+      {_table_type, query, q}, acc ->
+        join(acc, main_query.sql_join_type, [], s in subquery(q),
+          on: ^build_group_by_join(main_query)
+        )
+        |> select_join_metrics(query, query.metrics -- [:sample_percent])
+    end)
+    |> select_dimensions(main_query, queries)
   end
 
   # NOTE: Old queries do their own pagination
@@ -207,8 +242,45 @@ defmodule Plausible.Stats.SQL.QueryBuilder do
   def build_group_by_join(query) do
     query.dimensions
     |> Enum.map(fn dim ->
-      dynamic([e, s], field(e, ^shortname(query, dim)) == field(s, ^shortname(query, dim)))
+      dynamic([a, ..., b], field(a, ^shortname(query, dim)) == field(b, ^shortname(query, dim)))
     end)
     |> Enum.reduce(fn condition, acc -> dynamic([], ^acc and ^condition) end)
+  end
+
+  defp select_join_metrics(q, query, metrics) do
+    Enum.reduce(metrics, q, fn
+      metric, q ->
+        select_merge_as(q, [..., x], %{
+          shortname(query, metric) => field(x, ^shortname(query, metric))
+        })
+    end)
+  end
+
+  defp select_dimensions(q, query, queries) do
+    Enum.reduce(query.dimensions, q, fn dimension, q ->
+      case select_from(dimension, query, queries) do
+        :leftmost_table ->
+          select_merge_as(q, [x], %{
+            shortname(query, dimension) => field(x, ^shortname(query, dimension))
+          })
+
+        :rightmost_table ->
+          select_merge_as(q, [..., x], %{
+            shortname(query, dimension) => field(x, ^shortname(query, dimension))
+          })
+      end
+    end)
+  end
+
+  defp select_from(dimension, query, queries) do
+    smeared? = Enum.any?(queries, fn {_table_type, query, _q} -> query.smear_session_metrics end)
+
+    cond do
+      query.sql_join_type == :left -> :leftmost_table
+      # We generally select dimensions from the left-most table. Only exception is time:minute/time:hour where
+      # we use sessions table as smeared sessions are considered on-going during the whole period.
+      dimension in ["time:minute", "time:hour"] and smeared? -> :rightmost_table
+      true -> :leftmost_table
+    end
   end
 end

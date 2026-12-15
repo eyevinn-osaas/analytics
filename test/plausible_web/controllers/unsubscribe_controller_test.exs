@@ -6,7 +6,7 @@ defmodule PlausibleWeb.UnsubscribeControllerTest do
 
   describe "GET /sites/:domain/weekly-report/unsubscribe" do
     test "removes a recipient from the weekly report without them having to log in", %{conn: conn} do
-      site = insert(:site)
+      site = new_site()
       insert(:weekly_report, site: site, recipients: ["recipient@email.com"])
 
       conn =
@@ -35,7 +35,7 @@ defmodule PlausibleWeb.UnsubscribeControllerTest do
 
   describe "GET /sites/:domain/monthly-report/unsubscribe" do
     test "removes a recipient from the weekly report without them having to log in", %{conn: conn} do
-      site = insert(:site)
+      site = new_site()
       insert(:monthly_report, site: site, recipients: ["recipient@email.com"])
 
       conn =

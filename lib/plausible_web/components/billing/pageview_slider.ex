@@ -16,10 +16,10 @@ defmodule PlausibleWeb.Components.Billing.PageviewSlider do
 
   defp slider_output(assigns) do
     ~H"""
-    <output class="lg:w-1/4 lg:order-1 font-medium text-lg text-gray-600 dark:text-gray-200">
+    <output class="lg:w-1/4 lg:order-1 font-medium text-md text-gray-600 dark:text-gray-200">
       <span :if={@volume != :enterprise}>Up to</span>
       <strong id="slider-value" class="text-gray-900 dark:text-gray-100">
-        <%= format_volume(@volume, @available_volumes) %>
+        {format_volume(@volume, @available_volumes)}
       </strong>
       monthly pageviews
     </output>
@@ -39,14 +39,14 @@ defmodule PlausibleWeb.Components.Billing.PageviewSlider do
     <form class="max-w-md lg:max-w-none w-full lg:w-1/2 lg:order-2">
       <div class="flex items-baseline space-x-2">
         <span class="text-xs font-medium text-gray-600 dark:text-gray-200">
-          <%= List.first(@slider_labels) %>
+          {List.first(@slider_labels)}
         </span>
         <div class="flex-1 relative">
           <input
             phx-change="slide"
             id="slider"
             name="slider"
-            class="shadow mt-8 dark:bg-gray-600 dark:border-none"
+            class="shadow-sm dark:bg-gray-600 dark:border-none"
             type="range"
             min="0"
             max={length(@available_volumes)}
@@ -64,7 +64,7 @@ defmodule PlausibleWeb.Components.Billing.PageviewSlider do
           />
         </div>
         <span class="text-xs font-medium text-gray-600 dark:text-gray-200">
-          <%= List.last(@slider_labels) %>
+          {List.last(@slider_labels)}
         </span>
       </div>
     </form>
@@ -101,13 +101,15 @@ defmodule PlausibleWeb.Components.Billing.PageviewSlider do
     ~H"""
     <style>
       input[type="range"] {
+        vertical-align: middle;
         -moz-appearance: none;
         -webkit-appearance: none;
         background: white;
         border-radius: 3px;
         height: 6px;
         width: 100%;
-        margin-bottom: 9px;
+        margin-top: 15px;
+        margin-bottom: 15px;
         outline: none;
       }
 

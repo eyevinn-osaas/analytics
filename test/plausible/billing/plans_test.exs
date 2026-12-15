@@ -9,56 +9,53 @@ defmodule Plausible.Billing.PlansTest do
 
   describe "getting subscription plans for user" do
     test "growth_plans_for/1 returns v1 plans for a user on a legacy plan" do
-      insert(:user, subscription: build(:subscription, paddle_plan_id: @legacy_plan_id))
+      new_user()
+      |> subscribe_to_plan(@legacy_plan_id)
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.growth_plans_for()
       |> assert_generation(1)
     end
 
     test "growth_plans_for/1 returns v1 plans for users who are already on v1 pricing" do
-      insert(:user, subscription: build(:subscription, paddle_plan_id: @v1_plan_id))
+      new_user()
+      |> subscribe_to_plan(@v1_plan_id)
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.growth_plans_for()
       |> assert_generation(1)
     end
 
     test "growth_plans_for/1 returns v2 plans for users who are already on v2 pricing" do
-      insert(:user, subscription: build(:subscription, paddle_plan_id: @v2_plan_id))
+      new_user()
+      |> subscribe_to_plan(@v2_plan_id)
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.growth_plans_for()
       |> assert_generation(2)
     end
 
-    test "growth_plans_for/1 returns v4 plans for invited users with trial_expiry = nil" do
-      insert(:user, trial_expiry_date: nil)
+    test "growth_plans_for/1 returns latest plans for expired legacy subscriptions" do
+      new_user()
+      |> subscribe_to_plan(@v1_plan_id, status: :deleted, next_bill_date: ~D[2023-11-10])
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.growth_plans_for()
-      |> assert_generation(4)
+      |> assert_generation(5)
     end
 
-    test "growth_plans_for/1 returns v4 plans for users whose trial started after the business tiers release" do
-      insert(:user, trial_expiry_date: ~D[2023-12-24])
+    test "growth_plans_for/1 shows latest plans for everyone else" do
+      new_user(trial_expiry_date: Date.utc_today())
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.growth_plans_for()
-      |> assert_generation(4)
-    end
-
-    test "growth_plans_for/1 returns v4 plans for expired legacy subscriptions" do
-      subscription =
-        build(:subscription,
-          paddle_plan_id: @v1_plan_id,
-          status: :deleted,
-          next_bill_date: ~D[2023-11-10]
-        )
-
-      insert(:user, subscription: subscription)
-      |> Plans.growth_plans_for()
-      |> assert_generation(4)
-    end
-
-    test "growth_plans_for/1 shows v4 plans for everyone else" do
-      insert(:user)
-      |> Plans.growth_plans_for()
-      |> assert_generation(4)
+      |> assert_generation(5)
     end
 
     test "growth_plans_for/1 does not return business plans" do
-      insert(:user)
+      new_user(trial_expiry_date: Date.utc_today())
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.growth_plans_for()
       |> Enum.each(fn plan ->
         assert plan.kind != :business
@@ -66,64 +63,76 @@ defmodule Plausible.Billing.PlansTest do
     end
 
     test "growth_plans_for/1 returns the latest generation of growth plans for a user with a business subscription" do
-      insert(:user, subscription: build(:subscription, paddle_plan_id: @v3_business_plan_id))
+      new_user()
+      |> subscribe_to_plan(@v3_business_plan_id)
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.growth_plans_for()
-      |> assert_generation(4)
+      |> assert_generation(5)
     end
 
     test "business_plans_for/1 returns v3 business plans for a user on a legacy plan" do
-      insert(:user, subscription: build(:subscription, paddle_plan_id: @legacy_plan_id))
+      new_user()
+      |> subscribe_to_plan(@legacy_plan_id)
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.business_plans_for()
       |> assert_generation(3)
     end
 
     test "business_plans_for/1 returns v3 business plans for a v2 subscriber" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: @v2_plan_id))
+      user = new_user() |> subscribe_to_plan(@v2_plan_id)
 
-      business_plans = Plans.business_plans_for(user)
+      subscription = team_of(user, with_subscription?: true).subscription
+
+      business_plans = Plans.business_plans_for(subscription)
 
       assert Enum.all?(business_plans, &(&1.kind == :business))
       assert_generation(business_plans, 3)
     end
 
-    test "business_plans_for/1 returns v4 plans for invited users with trial_expiry = nil" do
-      insert(:user, trial_expiry_date: nil)
+    test "business_plans_for/1 returns latest plans for invited users with trial_expiry = nil" do
+      nil
       |> Plans.business_plans_for()
-      |> assert_generation(4)
+      |> assert_generation(5)
     end
 
-    test "business_plans_for/1 returns v4 plans for users whose trial started after the business tiers release" do
-      insert(:user, trial_expiry_date: ~D[2023-12-24])
+    test "business_plans_for/1 returns latest plans for expired legacy subscriptions" do
+      user =
+        new_user()
+        |> subscribe_to_plan(@v2_plan_id, status: :deleted, next_bill_date: ~D[2023-11-10])
+
+      user
+      |> team_of(with_subscription?: true)
+      |> Map.fetch!(:subscription)
       |> Plans.business_plans_for()
-      |> assert_generation(4)
+      |> assert_generation(5)
     end
 
-    test "business_plans_for/1 returns v4 plans for expired legacy subscriptions" do
+    test "business_plans_for/1 returns latest business plans for everyone else" do
+      user = new_user(trial_expiry_date: Date.utc_today())
+
       subscription =
-        build(:subscription,
-          paddle_plan_id: @v2_plan_id,
-          status: :deleted,
-          next_bill_date: ~D[2023-11-10]
-        )
+        user
+        |> team_of(with_subscription?: true)
+        |> Map.fetch!(:subscription)
 
-      insert(:user, subscription: subscription)
-      |> Plans.business_plans_for()
-      |> assert_generation(4)
-    end
-
-    test "business_plans_for/1 returns v4 business plans for everyone else" do
-      user = insert(:user)
-      business_plans = Plans.business_plans_for(user)
+      business_plans = Plans.business_plans_for(subscription)
 
       assert Enum.all?(business_plans, &(&1.kind == :business))
-      assert_generation(business_plans, 4)
+      assert_generation(business_plans, 5)
     end
 
     test "available_plans returns all plans for user with prices when asked for" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: @v2_plan_id))
+      user = new_user() |> subscribe_to_plan(@v2_plan_id)
+
+      subscription =
+        user
+        |> team_of(with_subscription?: true)
+        |> Map.fetch!(:subscription)
 
       %{growth: growth_plans, business: business_plans} =
-        Plans.available_plans_for(user, with_prices: true, customer_ip: "127.0.0.1")
+        Plans.available_plans_for(subscription, with_prices: true, customer_ip: "127.0.0.1")
 
       assert Enum.find(growth_plans, fn plan ->
                (%Money{} = plan.monthly_cost) && plan.monthly_product_id == @v2_plan_id
@@ -135,91 +144,96 @@ defmodule Plausible.Billing.PlansTest do
     end
 
     test "available_plans returns all plans without prices by default" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: @v2_plan_id))
+      user = new_user() |> subscribe_to_plan(@v2_plan_id)
 
-      assert %{growth: [_ | _], business: [_ | _]} = Plans.available_plans_for(user)
+      subscription = team_of(user, with_subscription?: true).subscription
+
+      assert %{growth: [_ | _], business: [_ | _]} = Plans.available_plans_for(subscription)
     end
 
     test "latest_enterprise_plan_with_price/1" do
-      user = insert(:user)
-      insert(:enterprise_plan, user: user, paddle_plan_id: "123", inserted_at: Timex.now())
+      now = NaiveDateTime.utc_now()
+      user = new_user(trial_expiry_date: Date.utc_today())
+      team = team_of(user)
 
-      insert(:enterprise_plan,
-        user: user,
+      subscribe_to_enterprise_plan(user,
+        paddle_plan_id: "123",
+        inserted_at: now,
+        subscription?: false
+      )
+
+      subscribe_to_enterprise_plan(user,
         paddle_plan_id: "456",
-        inserted_at: Timex.shift(Timex.now(), hours: -10)
+        inserted_at: NaiveDateTime.shift(now, hour: -10),
+        subscription?: false
       )
 
-      insert(:enterprise_plan,
-        user: user,
+      subscribe_to_enterprise_plan(user,
         paddle_plan_id: "789",
-        inserted_at: Timex.shift(Timex.now(), minutes: -2)
+        inserted_at: NaiveDateTime.shift(now, minute: -2),
+        subscription?: false
       )
 
-      {enterprise_plan, price} = Plans.latest_enterprise_plan_with_price(user, "127.0.0.1")
+      {enterprise_plan, price} =
+        Plausible.Teams.Billing.latest_enterprise_plan_with_price(team, "127.0.0.1")
 
       assert enterprise_plan.paddle_plan_id == "123"
-      assert price == Money.new(:EUR, "10.0")
+      assert price == Money.new(:EUR, "123.00")
     end
   end
 
   describe "subscription_interval" do
     test "is based on the plan if user is on a standard plan" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: @v1_plan_id))
+      subscription =
+        new_user()
+        |> subscribe_to_plan(@v1_plan_id)
+        |> team_of(with_subscription?: true)
+        |> Map.fetch!(:subscription)
 
-      assert Plans.subscription_interval(user.subscription) == "monthly"
+      assert Plans.subscription_interval(subscription) == "monthly"
     end
 
     test "is N/A for free plan" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: "free_10k"))
+      subscription =
+        new_user()
+        |> subscribe_to_plan("free_10k")
+        |> team_of(with_subscription?: true)
+        |> Map.fetch!(:subscription)
 
-      assert Plans.subscription_interval(user.subscription) == "N/A"
+      assert Plans.subscription_interval(subscription) == "N/A"
     end
 
     test "is based on the enterprise plan if user is on an enterprise plan" do
-      user = insert(:user)
+      user = new_user()
+      subscribe_to_enterprise_plan(user, billing_interval: :yearly)
 
-      enterprise_plan = insert(:enterprise_plan, user_id: user.id, billing_interval: :yearly)
-
-      subscription =
-        insert(:subscription, user_id: user.id, paddle_plan_id: enterprise_plan.paddle_plan_id)
+      subscription = user |> team_of(with_subscription?: true) |> Map.fetch!(:subscription)
 
       assert Plans.subscription_interval(subscription) == :yearly
     end
   end
 
-  describe "suggested_plan/2" do
+  describe "suggest_volume/2" do
     test "returns suggested plan based on usage" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: @v1_plan_id))
+      team = new_user() |> subscribe_to_plan(@v1_plan_id) |> team_of()
 
-      assert %Plausible.Billing.Plan{
-               monthly_pageview_limit: 100_000,
-               monthly_cost: nil,
-               monthly_product_id: "558745",
-               volume: "100k",
-               yearly_cost: nil,
-               yearly_product_id: "590752"
-             } = Plans.suggest(user, 10_000)
-
-      assert %Plausible.Billing.Plan{
-               monthly_pageview_limit: 200_000,
-               monthly_cost: nil,
-               monthly_product_id: "597485",
-               volume: "200k",
-               yearly_cost: nil,
-               yearly_product_id: "597486"
-             } = Plans.suggest(user, 100_000)
+      assert Plans.suggest_volume(team, 10_000) == "100k"
+      assert Plans.suggest_volume(team, 100_000) == "200k"
     end
 
-    test "returns nil when user has enterprise-level usage" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: @v1_plan_id))
-      assert :enterprise == Plans.suggest(user, 100_000_000)
+    test "returns :enterprise when user has enterprise-level usage" do
+      team = new_user() |> subscribe_to_plan(@v1_plan_id) |> team_of()
+      assert Plans.suggest_volume(team, 10_000_000) == :enterprise
     end
 
-    test "returns nil when user is on an enterprise plan" do
-      user = insert(:user, subscription: build(:subscription, paddle_plan_id: @v1_plan_id))
-      _enterprise_plan = insert(:enterprise_plan, user_id: user.id, billing_interval: :yearly)
-      assert :enterprise == Plans.suggest(user, 10_000)
+    test "returns :enterprise when user is on an enterprise plan" do
+      team =
+        new_user()
+        |> subscribe_to_plan(@v1_plan_id)
+        |> subscribe_to_enterprise_plan(billing_interval: :yearly, subscription?: false)
+        |> team_of()
+
+      assert Plans.suggest_volume(team, 10_000) == :enterprise
     end
   end
 
@@ -279,7 +293,31 @@ defmodule Plausible.Billing.PlansTest do
                "857091",
                "857092",
                "857093",
-               "857094"
+               "857094",
+               "910414",
+               "910416",
+               "910418",
+               "910420",
+               "910422",
+               "910424",
+               "910426",
+               "910428",
+               "910430",
+               "910432",
+               "910434",
+               "910436",
+               "910438",
+               "910440",
+               "910442",
+               "910444",
+               "910446",
+               "910448",
+               "910450",
+               "910452",
+               "910454",
+               "910456",
+               "910458",
+               "910460"
              ] == Plans.yearly_product_ids()
     end
   end

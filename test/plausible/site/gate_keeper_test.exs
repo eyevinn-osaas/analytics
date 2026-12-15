@@ -14,14 +14,28 @@ defmodule Plausible.Site.GateKeeperTest do
     assert {:deny, :not_found} = GateKeeper.check("example.com", opts)
   end
 
+  @tag :ee_only
+  test "consolidated sites should be treated as not found", %{opts: opts, test: test} do
+    consolidated_site =
+      add_site_and_refresh_cache(test, domain: "consolidated.example.com", consolidated: true)
+
+    assert {:deny, :not_found} = GateKeeper.check("consolidated.example.com", opts)
+
+    Plausible.Cache.Adapter.put(test, "consolidated.example.com", consolidated_site)
+
+    assert {:deny, :not_found} = GateKeeper.check("consolidated.example.com", opts)
+  end
+
   test "sites with accepted_traffic_until < now are denied", %{test: test, opts: opts} do
     domain = "expired.example.com"
     yesterday = Date.utc_today() |> Date.add(-1)
 
+    owner = new_user(team: [accept_traffic_until: yesterday])
+
     %{id: _} =
       add_site_and_refresh_cache(test,
         domain: domain,
-        members: [build(:user, accept_traffic_until: yesterday)]
+        owner: owner
       )
 
     assert {:deny, :payment_required} = GateKeeper.check(domain, opts)
@@ -88,7 +102,7 @@ defmodule Plausible.Site.GateKeeperTest do
     {:ok, _} = Plausible.Repo.delete(site)
     # We need some dummy site, otherwise the cache won't refresh in case the DB
     # is completely empty
-    insert(:site)
+    new_site()
     deleted_site_id = site.id
 
     assert {:allow, %Plausible.Site{id: ^deleted_site_id, from_cache?: true}} =
@@ -104,7 +118,7 @@ defmodule Plausible.Site.GateKeeperTest do
   end
 
   defp add_site_and_refresh_cache(cache_name, site_data) do
-    site = insert(:site, site_data)
+    site = new_site(site_data)
 
     Cache.refresh_updated_recently(cache_name: cache_name, force?: true)
     site

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full">
+<html lang="en" class="h-full plausible">
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
@@ -12,42 +12,52 @@
       <meta name="csrf-token" content={Plug.CSRFProtection.get_csrf_token()} />
       <meta name="websocket-url" content={websocket_url()} />
     <% end %>
+    <%= if PlausibleWeb.Live.Dashboard.enabled?(assigns[:site]) do %>
+      <%= if assigns[:live_socket_disable_push_state] do %>
+        <meta name="live-socket-disable-push-state" content="true" />
+      <% end %>
+      <meta name="dashboard-domain" content={@site.domain} />
+    <% end %>
     <meta name="robots" content={@conn.private.robots} />
 
     <PlausibleWeb.Components.Layout.favicon conn={@conn} />
 
     <title>
-      <%= assigns[:title] ||
-        "Plausible · Simple, privacy-friendly alternative to Google Analytics" %>
+      {assigns[:title] ||
+        "Plausible · Simple, privacy-friendly alternative to Google Analytics"}
     </title>
     <link rel="stylesheet" href={Routes.static_path(@conn, "/css/app.css")} />
     <PlausibleWeb.Components.Layout.theme_script {Map.take(assigns, [:current_user, :theme])} />
-    <%= render("_tracking.html", assigns) %>
+    {render("_tracking.html", assigns)}
   </head>
   <body
     class={[
-      "flex flex-col bg-gray-50 dark:bg-gray-850",
+      "flex flex-col bg-gray-50 dark:bg-gray-950",
       if !assigns[:embedded] do
         "h-full"
       end
     ]}
     style={if assigns[:background], do: "background-color: #{assigns[:background]}"}
   >
-    <%= if !assigns[:embedded] do %>
-      <%= render("_header.html", assigns) %>
-      <%= render("_notice.html", assigns) %>
+    <%= if !assigns[:embedded] && !assigns[:hide_header?] do %>
+      {render("_header.html", assigns)}
+
+      <%= if !assigns[:disable_global_notices?] do %>
+        {render("_notice.html", assigns)}
+      <% end %>
     <% end %>
 
     <main class="flex-1">
-      <%= Map.get(assigns, :inner_layout) || @inner_content %>
+      {Map.get(assigns, :inner_layout) || @inner_content}
     </main>
 
     <%= if assigns[:embedded] do %>
       <div data-iframe-height></div>
       <script type="text/javascript" src={Routes.static_path(@conn, "/js/embed.content.js")}>
       </script>
-    <% else %>
-      <%= render("_footer.html", assigns) %>
+    <% end %>
+    <%= if !assigns[:hide_footer?] do %>
+      {render("_footer.html", assigns)}
     <% end %>
     <script type="text/javascript" src={Routes.static_path(@conn, "/js/app.js")}>
     </script>

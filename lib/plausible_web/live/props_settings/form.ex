@@ -18,7 +18,15 @@ defmodule PlausibleWeb.Live.PropsSettings.Form do
     socket =
       socket
       |> assign_new(:site, fn %{current_user: current_user} ->
-        Plausible.Sites.get_for_user!(current_user, domain, [:owner, :admin, :super_admin])
+        Plausible.Sites.get_for_user!(current_user, domain,
+          roles: [
+            :owner,
+            :admin,
+            :editor,
+            :super_admin
+          ],
+          include_consolidated?: true
+        )
       end)
       |> assign_new(:form, fn %{site: site} ->
         new_form(site)
@@ -35,7 +43,7 @@ defmodule PlausibleWeb.Live.PropsSettings.Form do
   def render(assigns) do
     ~H"""
     <div
-      class="fixed inset-0 bg-gray-500 bg-opacity-75 transition-opacity z-50"
+      class="fixed inset-0 bg-gray-500/75 transition-opacity z-50"
       phx-window-keydown="cancel-allow-prop"
       phx-key="Escape"
     >
@@ -45,11 +53,13 @@ defmodule PlausibleWeb.Live.PropsSettings.Form do
         <.form
           :let={f}
           for={@form}
-          class="max-w-md w-full mx-auto bg-white dark:bg-gray-800 shadow-md rounded px-8 pt-6 pb-8 mb-4 mt-8"
+          class="max-w-md w-full mx-auto bg-white dark:bg-gray-900 shadow-md rounded-sm px-8 pt-6 pb-8 mb-4 mt-8"
           phx-submit="allow-prop"
           phx-click-away="cancel-allow-prop"
         >
-          <.title>Add Property for <%= @domain %></.title>
+          <.title>
+            Add property for {Plausible.Sites.display_name(@site)}
+          </.title>
 
           <div class="mt-6">
             <.label for="prop_input">
@@ -85,14 +95,14 @@ defmodule PlausibleWeb.Live.PropsSettings.Form do
             />
 
             <.error :for={{msg, opts} <- f[:allowed_event_props].errors}>
-              <%= Enum.reduce(opts, msg, fn {key, value}, acc ->
+              {Enum.reduce(opts, msg, fn {key, value}, acc ->
                 String.replace(acc, "%{#{key}}", fn _ -> to_string(value) end)
-              end) %>
+              end)}
             </.error>
           </div>
 
           <.button type="submit" class="w-full">
-            Add Property →
+            Add property
           </.button>
 
           <button
@@ -101,7 +111,7 @@ defmodule PlausibleWeb.Live.PropsSettings.Form do
             class="mt-4 text-sm hover:underline text-indigo-600 dark:text-indigo-400 text-left"
             phx-click="allow-existing-props"
           >
-            Already sending custom properties? Click to add <%= @prop_key_options_count %> existing properties we found.
+            Already sending custom properties? Click to add {@prop_key_options_count} existing properties we found.
           </button>
         </.form>
       </div>

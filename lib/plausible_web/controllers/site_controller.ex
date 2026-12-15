@@ -4,34 +4,45 @@ defmodule PlausibleWeb.SiteController do
   use Plausible
 
   alias Plausible.Sites
-  alias Plausible.Billing.Quota
+
+  @unrestricted_actions [:new, :create_site]
+  @destructive_actions [:settings_danger_zone, :reset_stats, :delete_site]
+
+  @special_cased_actions @unrestricted_actions ++ @destructive_actions
 
   plug(PlausibleWeb.RequireAccountPlug)
 
   plug(
     PlausibleWeb.Plugs.AuthorizeSiteAccess,
-    [:owner, :admin, :super_admin] when action not in [:new, :create_site]
+    [:owner, :admin, :editor, :super_admin]
+    when action not in @special_cased_actions
+  )
+
+  plug(
+    PlausibleWeb.Plugs.AuthorizeSiteAccess,
+    [:owner, :admin, :super_admin] when action in @destructive_actions
   )
 
   def new(conn, params) do
     flow = params["flow"] || PlausibleWeb.Flows.register()
-    current_user = conn.assigns[:current_user]
+    team = conn.assigns.current_team
 
     render(conn, "new.html",
       changeset: Plausible.Site.changeset(%Plausible.Site{}),
-      site_limit: Quota.Limits.site_limit(current_user),
-      site_limit_exceeded?: Quota.ensure_can_add_new_site(current_user) != :ok,
+      site_limit: Plausible.Teams.Billing.site_limit(team),
+      site_limit_exceeded?: Plausible.Teams.Billing.ensure_can_add_new_site(team) != :ok,
       form_submit_url: "/sites?flow=#{flow}",
       flow: flow
     )
   end
 
   def create_site(conn, %{"site" => site_params}) do
-    user = conn.assigns[:current_user]
-    first_site? = Quota.Usage.site_usage(user) == 0
+    team = conn.assigns.current_team
+    user = conn.assigns.current_user
+    first_site? = Plausible.Teams.Billing.site_usage(team) == 0
     flow = conn.params["flow"]
 
-    case Sites.create(user, site_params) do
+    case Sites.create(user, site_params, team) do
       {:ok, %{site: site}} ->
         if first_site? do
           PlausibleWeb.Email.welcome_email(user)
@@ -39,14 +50,26 @@ defmodule PlausibleWeb.SiteController do
         end
 
         redirect(conn,
-          external:
+          to:
             Routes.site_path(conn, :installation, site.domain,
               site_created: true,
               flow: flow
             )
         )
 
-      {:error, {:over_limit, limit}} ->
+      {:error, _, :permission_denied, _} ->
+        conn
+        |> put_flash(:error, "You are not permitted to add sites in the current team")
+        |> render("new.html",
+          changeset: Plausible.Site.changeset(%Plausible.Site{}),
+          first_site?: first_site?,
+          site_limit: Plausible.Teams.Billing.site_limit(team),
+          site_limit_exceeded?: false,
+          flow: flow,
+          form_submit_url: "/sites?flow=#{flow}"
+        )
+
+      {:error, _, {:over_limit, limit}, _} ->
         render(conn, "new.html",
           changeset: Plausible.Site.changeset(%Plausible.Site{}),
           first_site?: first_site?,
@@ -60,47 +83,11 @@ defmodule PlausibleWeb.SiteController do
         render(conn, "new.html",
           changeset: changeset,
           first_site?: first_site?,
-          site_limit: Quota.Limits.site_limit(user),
+          site_limit: Plausible.Teams.Billing.site_limit(team),
           site_limit_exceeded?: false,
           flow: flow,
           form_submit_url: "/sites?flow=#{flow}"
         )
-    end
-  end
-
-  def update_feature_visibility(conn, %{
-        "setting" => setting,
-        "r" => "/" <> _ = redirect_path,
-        "set" => value
-      })
-      when setting in ~w[conversions_enabled funnels_enabled props_enabled] and
-             value in ["true", "false"] do
-    site = conn.assigns[:site]
-    toggle_field = String.to_existing_atom(setting)
-
-    feature_mod =
-      Enum.find(Plausible.Billing.Feature.list(), &(&1.toggle_field() == toggle_field))
-
-    case feature_mod.toggle(site, override: value == "true") do
-      {:ok, updated_site} ->
-        message =
-          if Map.fetch!(updated_site, toggle_field) do
-            "#{feature_mod.display_name()} are now visible again on your dashboard"
-          else
-            "#{feature_mod.display_name()} are now hidden from your dashboard"
-          end
-
-        conn
-        |> put_flash(:success, message)
-        |> redirect(to: redirect_path)
-
-      {:error, _} ->
-        conn
-        |> put_flash(
-          :error,
-          "Something went wrong. Failed to toggle #{feature_mod.display_name()} on your dashboard."
-        )
-        |> redirect(to: redirect_path)
     end
   end
 
@@ -122,13 +109,16 @@ defmodule PlausibleWeb.SiteController do
   end
 
   def settings_people(conn, _params) do
-    site =
-      conn.assigns[:site]
-      |> Repo.preload(memberships: :user, invitations: [])
+    site = Repo.preload(conn.assigns.site, :team)
+
+    %{memberships: memberships, invitations: invitations} =
+      Sites.list_people(site)
 
     conn
     |> render("settings_people.html",
       site: site,
+      memberships: memberships,
+      invitations: invitations,
       dogfood_page_path: "/:dashboard/settings/people",
       layout: {PlausibleWeb.LayoutView, "site_settings.html"}
     )
@@ -136,25 +126,19 @@ defmodule PlausibleWeb.SiteController do
 
   def settings_visibility(conn, _params) do
     site = conn.assigns[:site]
-    shared_links = Repo.all(from(l in Plausible.Site.SharedLink, where: l.site_id == ^site.id))
 
     conn
     |> render("settings_visibility.html",
       site: site,
-      shared_links: shared_links,
       dogfood_page_path: "/:dashboard/settings/visibility",
+      connect_live_socket: true,
       layout: {PlausibleWeb.LayoutView, "site_settings.html"}
     )
   end
 
   def settings_goals(conn, _params) do
-    site = Repo.preload(conn.assigns[:site], [:owner])
-    owner = Plausible.Users.with_subscription(site.owner)
-    site = Map.put(site, :owner, owner)
-
     conn
     |> render("settings_goals.html",
-      site: site,
       dogfood_page_path: "/:dashboard/settings/goals",
       connect_live_socket: true,
       layout: {PlausibleWeb.LayoutView, "site_settings.html"}
@@ -162,13 +146,8 @@ defmodule PlausibleWeb.SiteController do
   end
 
   def settings_funnels(conn, _params) do
-    site = Repo.preload(conn.assigns[:site], [:owner])
-    owner = Plausible.Users.with_subscription(site.owner)
-    site = Map.put(site, :owner, owner)
-
     conn
     |> render("settings_funnels.html",
-      site: site,
       dogfood_page_path: "/:dashboard/settings/funnels",
       connect_live_socket: true,
       layout: {PlausibleWeb.LayoutView, "site_settings.html"}
@@ -176,13 +155,8 @@ defmodule PlausibleWeb.SiteController do
   end
 
   def settings_props(conn, _params) do
-    site = Repo.preload(conn.assigns[:site], [:owner])
-    owner = Plausible.Users.with_subscription(site.owner)
-    site = Map.put(site, :owner, owner)
-
     conn
     |> render("settings_props.html",
-      site: site,
       dogfood_page_path: "/:dashboard/settings/properties",
       layout: {PlausibleWeb.LayoutView, "site_settings.html"},
       connect_live_socket: true
@@ -274,7 +248,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Google integration saved successfully")
-    |> redirect(external: Routes.site_path(conn, :settings_integrations, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_integrations, site.domain))
   end
 
   def delete_google_auth(conn, _params) do
@@ -282,11 +256,12 @@ defmodule PlausibleWeb.SiteController do
       conn.assigns[:site]
       |> Repo.preload(:google_auth)
 
-    Repo.delete!(site.google_auth)
+    if site.google_auth do
+      Repo.delete!(site.google_auth)
+    end
 
-    conn = put_flash(conn, :success, "Google account unlinked from Plausible")
-
-    redirect(conn, external: Routes.site_path(conn, :settings_integrations, site.domain))
+    put_flash(conn, :success, "Google account unlinked from Plausible")
+    redirect(conn, to: Routes.site_path(conn, :settings_integrations, site.domain))
   end
 
   def update_settings(conn, %{"site" => site_params}) do
@@ -300,7 +275,7 @@ defmodule PlausibleWeb.SiteController do
         conn
         |> put_session(site_session_key, nil)
         |> put_flash(:success, "Your site settings have been saved")
-        |> redirect(external: Routes.site_path(conn, :settings_general, site.domain))
+        |> redirect(to: Routes.site_path(conn, :settings_general, site.domain))
 
       {:error, changeset} ->
         conn
@@ -319,7 +294,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "#{site.domain} stats will be reset in a few minutes")
-    |> redirect(external: Routes.site_path(conn, :settings_danger_zone, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_danger_zone, site.domain))
   end
 
   def delete_site(conn, _params) do
@@ -340,7 +315,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Stats for #{site.domain} are now public.")
-    |> redirect(external: Routes.site_path(conn, :settings_visibility, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_visibility, site.domain))
   end
 
   def make_private(conn, _params) do
@@ -351,7 +326,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Stats for #{site.domain} are now private.")
-    |> redirect(external: Routes.site_path(conn, :settings_visibility, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_visibility, site.domain))
   end
 
   def enable_weekly_report(conn, _params) do
@@ -368,7 +343,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "You will receive an email report every Monday going forward")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def disable_weekly_report(conn, _params) do
@@ -377,7 +352,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "You will not receive weekly email reports going forward")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def add_weekly_report_recipient(conn, %{"recipient" => recipient}) do
@@ -389,7 +364,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Added #{recipient} as a recipient for the weekly report")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def remove_weekly_report_recipient(conn, %{"recipient" => recipient}) do
@@ -404,7 +379,7 @@ defmodule PlausibleWeb.SiteController do
       :success,
       "Removed #{recipient} as a recipient for the weekly report"
     )
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def enable_monthly_report(conn, _params) do
@@ -422,7 +397,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "You will receive an email report every month going forward")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def disable_monthly_report(conn, _params) do
@@ -431,7 +406,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "You will not receive monthly email reports going forward")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def add_monthly_report_recipient(conn, %{"recipient" => recipient}) do
@@ -443,7 +418,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Added #{recipient} as a recipient for the monthly report")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def remove_monthly_report_recipient(conn, %{"recipient" => recipient}) do
@@ -458,7 +433,7 @@ defmodule PlausibleWeb.SiteController do
       :success,
       "Removed #{recipient} as a recipient for the monthly report"
     )
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def enable_traffic_change_notification(conn, %{"type" => type}) do
@@ -480,12 +455,12 @@ defmodule PlausibleWeb.SiteController do
       {:ok, _} ->
         conn
         |> put_flash(:success, "Traffic #{type} notifications enabled")
-        |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+        |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
 
       {:error, _} ->
         conn
         |> put_flash(:error, "Unable to create a #{type} notification")
-        |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+        |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
     end
   end
 
@@ -500,7 +475,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Traffic #{type} notifications disabled")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def update_traffic_change_notification(conn, %{
@@ -517,7 +492,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Notification settings updated")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def add_traffic_change_notification_recipient(conn, %{"recipient" => recipient, "type" => type}) do
@@ -529,7 +504,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Added #{recipient} as a recipient for the traffic spike notification")
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def remove_traffic_change_notification_recipient(conn, %{
@@ -547,90 +522,7 @@ defmodule PlausibleWeb.SiteController do
       :success,
       "Removed #{recipient} as a recipient for the monthly report"
     )
-    |> redirect(external: Routes.site_path(conn, :settings_email_reports, site.domain))
-  end
-
-  def new_shared_link(conn, _params) do
-    site = conn.assigns[:site]
-    changeset = Plausible.Site.SharedLink.changeset(%Plausible.Site.SharedLink{}, %{})
-
-    conn
-    |> assign(:skip_plausible_tracking, true)
-    |> render("new_shared_link.html",
-      site: site,
-      changeset: changeset
-    )
-  end
-
-  def create_shared_link(conn, %{"shared_link" => link}) do
-    site = conn.assigns[:site]
-
-    case Sites.create_shared_link(site, link["name"], link["password"]) do
-      {:ok, _created} ->
-        redirect(conn, external: Routes.site_path(conn, :settings_visibility, site.domain))
-
-      {:error, changeset} ->
-        conn
-        |> assign(:skip_plausible_tracking, true)
-        |> render("new_shared_link.html",
-          site: site,
-          changeset: changeset
-        )
-    end
-  end
-
-  def edit_shared_link(conn, %{"slug" => slug}) do
-    site = conn.assigns[:site]
-    shared_link = Repo.get_by(Plausible.Site.SharedLink, slug: slug)
-    changeset = Plausible.Site.SharedLink.changeset(shared_link, %{})
-
-    conn
-    |> assign(:skip_plausible_tracking, true)
-    |> render("edit_shared_link.html",
-      site: site,
-      changeset: changeset
-    )
-  end
-
-  def update_shared_link(conn, %{"slug" => slug, "shared_link" => params}) do
-    site = conn.assigns[:site]
-    shared_link = Repo.get_by(Plausible.Site.SharedLink, slug: slug)
-    changeset = Plausible.Site.SharedLink.changeset(shared_link, params)
-
-    case Repo.update(changeset) do
-      {:ok, _created} ->
-        redirect(conn, external: Routes.site_path(conn, :settings_visibility, site.domain))
-
-      {:error, changeset} ->
-        conn
-        |> assign(:skip_plausible_tracking, true)
-        |> render("edit_shared_link.html",
-          site: site,
-          changeset: changeset
-        )
-    end
-  end
-
-  def delete_shared_link(conn, %{"slug" => slug}) do
-    site = conn.assigns[:site]
-    site_id = site.id
-
-    case Repo.delete_all(
-           from(l in Plausible.Site.SharedLink,
-             where: l.slug == ^slug,
-             where: l.site_id == ^site_id
-           )
-         ) do
-      {1, _} ->
-        conn
-        |> put_flash(:success, "Shared Link deleted")
-        |> redirect(external: Routes.site_path(conn, :settings_visibility, site.domain))
-
-      {0, _} ->
-        conn
-        |> put_flash(:error, "Could not find Shared Link")
-        |> redirect(external: Routes.site_path(conn, :settings_visibility, site.domain))
-    end
+    |> redirect(to: Routes.site_path(conn, :settings_email_reports, site.domain))
   end
 
   def forget_import(conn, %{"import_id" => import_id}) do
@@ -652,7 +544,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Imported data has been cleared")
-    |> redirect(external: Routes.site_path(conn, :settings_imports_exports, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_imports_exports, site.domain))
   end
 
   def forget_imported(conn, _params) do
@@ -679,7 +571,7 @@ defmodule PlausibleWeb.SiteController do
 
     conn
     |> put_flash(:success, "Imported data has been cleared")
-    |> redirect(external: Routes.site_path(conn, :settings_integrations, site.domain))
+    |> redirect(to: Routes.site_path(conn, :settings_integrations, site.domain))
   end
 
   on_ee do
@@ -693,7 +585,7 @@ defmodule PlausibleWeb.SiteController do
       else
         conn
         |> put_flash(:error, "Export not found")
-        |> redirect(external: Routes.site_path(conn, :settings_imports_exports, domain))
+        |> redirect(to: Routes.site_path(conn, :settings_imports_exports, domain))
       end
     end
   else
@@ -710,7 +602,7 @@ defmodule PlausibleWeb.SiteController do
       else
         conn
         |> put_flash(:error, "Export not found")
-        |> redirect(external: Routes.site_path(conn, :settings_imports_exports, domain))
+        |> redirect(to: Routes.site_path(conn, :settings_imports_exports, domain))
       end
     end
   end
@@ -721,35 +613,6 @@ defmodule PlausibleWeb.SiteController do
     |> render("csv_import.html",
       connect_live_socket: true
     )
-  end
-
-  def change_domain(conn, _params) do
-    changeset = Plausible.Site.update_changeset(conn.assigns.site)
-
-    render(conn, "change_domain.html",
-      skip_plausible_tracking: true,
-      changeset: changeset
-    )
-  end
-
-  def change_domain_submit(conn, %{"site" => %{"domain" => new_domain}}) do
-    case Plausible.Site.Domain.change(conn.assigns.site, new_domain) do
-      {:ok, updated_site} ->
-        conn
-        |> put_flash(:success, "Website domain changed successfully")
-        |> redirect(
-          external:
-            Routes.site_path(conn, :installation, updated_site.domain,
-              flow: PlausibleWeb.Flows.domain_change()
-            )
-        )
-
-      {:error, changeset} ->
-        render(conn, "change_domain.html",
-          skip_plausible_tracking: true,
-          changeset: changeset
-        )
-    end
   end
 
   defp tolerate_unique_contraint_violation(result, name) do

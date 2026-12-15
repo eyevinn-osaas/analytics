@@ -1,59 +1,102 @@
-import React, { useCallback } from "react";
+import React, { useCallback } from 'react'
 
-import Modal from "./modal";
-import { hasGoalFilter } from "../../util/filters";
-import BreakdownModal from "./breakdown-modal";
-import * as metrics from "../reports/metrics";
-import * as url from "../../util/url";
-import { useQueryContext } from "../../query-context";
-import { useSiteContext } from "../../site-context";
-import { addFilter } from "../../query";
-import { SortDirection } from "../../hooks/use-order-by";
+import Modal from './modal'
+import { hasConversionGoalFilter } from '../../util/filters'
+import BreakdownModal from './breakdown-modal'
+import * as metrics from '../reports/metrics'
+import * as url from '../../util/url'
+import { useQueryContext } from '../../query-context'
+import { useSiteContext } from '../../site-context'
+import { addFilter, revenueAvailable } from '../../query'
+import { SortDirection } from '../../hooks/use-order-by'
 
 const VIEWS = {
-  countries: { title: 'Top Countries', dimension: 'country', endpoint: '/countries', dimensionLabel: 'Country', defaultOrder: ["visitors", SortDirection.desc] },
-  regions: { title: 'Top Regions', dimension: 'region', endpoint: '/regions', dimensionLabel: 'Region', defaultOrder: ["visitors", SortDirection.desc] },
-  cities: { title: 'Top Cities', dimension: 'city', endpoint: '/cities', dimensionLabel: 'City', defaultOrder: ["visitors", SortDirection.desc] },
+  countries: {
+    title: 'Top countries',
+    dimension: 'country',
+    endpoint: '/countries',
+    dimensionLabel: 'Country',
+    defaultOrder: ['visitors', SortDirection.desc]
+  },
+  regions: {
+    title: 'Top regions',
+    dimension: 'region',
+    endpoint: '/regions',
+    dimensionLabel: 'Region',
+    defaultOrder: ['visitors', SortDirection.desc]
+  },
+  cities: {
+    title: 'Top cities',
+    dimension: 'city',
+    endpoint: '/cities',
+    dimensionLabel: 'City',
+    defaultOrder: ['visitors', SortDirection.desc]
+  }
 }
 
 function LocationsModal({ currentView }) {
-  const { query } = useQueryContext();
-  const site = useSiteContext();
+  const { query } = useQueryContext()
+  const site = useSiteContext()
+
+  /*global BUILD_EXTRA*/
+  const showRevenueMetrics = BUILD_EXTRA && revenueAvailable(query, site)
 
   let reportInfo = VIEWS[currentView]
-  reportInfo = {...reportInfo, endpoint: url.apiPath(site, reportInfo.endpoint)}
+  reportInfo = {
+    ...reportInfo,
+    endpoint: url.apiPath(site, reportInfo.endpoint)
+  }
 
-  const getFilterInfo = useCallback((listItem) => {
-    return {
-      prefix: reportInfo.dimension,
-      filter: ["is", reportInfo.dimension, [listItem.code]],
-      labels: { [listItem.code]: listItem.name }
-    }
-  }, [reportInfo.dimension])
+  const getFilterInfo = useCallback(
+    (listItem) => {
+      return {
+        prefix: reportInfo.dimension,
+        filter: ['is', reportInfo.dimension, [listItem.code]],
+        labels: { [listItem.code]: listItem.name }
+      }
+    },
+    [reportInfo.dimension]
+  )
 
-  const addSearchFilter = useCallback((query, searchString) => {
-    return addFilter(query, ['contains', `${reportInfo.dimension}_name`, [searchString]])
-  }, [reportInfo.dimension])
+  const addSearchFilter = useCallback(
+    (query, searchString) => {
+      return addFilter(query, [
+        'contains',
+        `${reportInfo.dimension}_name`,
+        [searchString],
+        { case_sensitive: false }
+      ])
+    },
+    [reportInfo.dimension]
+  )
 
   function chooseMetrics() {
-    if (hasGoalFilter(query)) {
+    if (hasConversionGoalFilter(query)) {
       return [
         metrics.createTotalVisitors(),
-        metrics.createVisitors({ renderLabel: (_query) => 'Conversions', width: 'w-28' }),
-        metrics.createConversionRate()
-      ]
+        metrics.createVisitors({
+          renderLabel: (_query) => 'Conversions',
+          width: 'w-28'
+        }),
+        metrics.createConversionRate(),
+        showRevenueMetrics && metrics.createTotalRevenue(),
+        showRevenueMetrics && metrics.createAverageRevenue()
+      ].filter((metric) => !!metric)
     }
 
     if (query.period === 'realtime') {
       return [
-        metrics.createVisitors({ renderLabel: (_query) => 'Current visitors', width: 'w-36' })
+        metrics.createVisitors({
+          renderLabel: (_query) => 'Current visitors',
+          width: 'w-32'
+        })
       ]
     }
 
     return [
-      metrics.createVisitors({ renderLabel: (_query) => "Visitors" }),
+      metrics.createVisitors({ renderLabel: (_query) => 'Visitors' }),
       currentView === 'countries' && metrics.createPercentage()
-    ].filter(metric => !!metric)
+    ].filter((metric) => !!metric)
   }
 
   const renderIcon = useCallback((listItem) => {

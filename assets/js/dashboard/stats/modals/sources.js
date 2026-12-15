@@ -1,82 +1,152 @@
-import React, { useCallback } from "react";
+import React, { useCallback } from 'react'
 import Modal from './modal'
-import { hasGoalFilter, isRealTimeDashboard } from "../../util/filters";
-import BreakdownModal from "./breakdown-modal";
-import * as metrics from "../reports/metrics";
-import * as url from "../../util/url";
-import { addFilter } from "../../query";
-import { useQueryContext } from "../../query-context";
-import { useSiteContext } from "../../site-context";
-import { SortDirection } from "../../hooks/use-order-by";
+import {
+  hasConversionGoalFilter,
+  isRealTimeDashboard
+} from '../../util/filters'
+import BreakdownModal from './breakdown-modal'
+import * as metrics from '../reports/metrics'
+import * as url from '../../util/url'
+import { addFilter, revenueAvailable } from '../../query'
+import { useQueryContext } from '../../query-context'
+import { useSiteContext } from '../../site-context'
+import { SortDirection } from '../../hooks/use-order-by'
+import { SourceFavicon } from '../sources/source-favicon'
 
 const VIEWS = {
   sources: {
-    info: { title: 'Top Sources', dimension: 'source', endpoint: '/sources', dimensionLabel: 'Source', defaultOrder: ["visitors", SortDirection.desc] },
+    info: {
+      title: 'Top sources',
+      dimension: 'source',
+      endpoint: '/sources',
+      dimensionLabel: 'Source',
+      defaultOrder: ['visitors', SortDirection.desc]
+    },
     renderIcon: (listItem) => {
       return (
-        <img
-          alt=""
-          src={`/favicon/sources/${encodeURIComponent(listItem.name)}`}
-          className="h-4 w-4 mr-2 align-middle inline"
+        <SourceFavicon
+          name={listItem.name}
+          className="size-4 mr-2 align-middle inline"
         />
       )
     }
   },
   channels: {
-    info: { title: 'Top Acquisition Channels', dimension: 'channel', endpoint: '/channels', dimensionLabel: 'Channel', defaultOrder: ["visitors", SortDirection.desc] }
+    info: {
+      title: 'Top acquisition channels',
+      dimension: 'channel',
+      endpoint: '/channels',
+      dimensionLabel: 'Channel',
+      defaultOrder: ['visitors', SortDirection.desc]
+    }
   },
   utm_mediums: {
-    info: { title: 'Top UTM Mediums', dimension: 'utm_medium', endpoint: '/utm_mediums', dimensionLabel: 'UTM Medium', defaultOrder: ["visitors", SortDirection.desc] }
+    info: {
+      title: 'Top UTM mediums',
+      dimension: 'utm_medium',
+      endpoint: '/utm_mediums',
+      dimensionLabel: 'UTM medium',
+      defaultOrder: ['visitors', SortDirection.desc]
+    }
   },
   utm_sources: {
-    info: { title: 'Top UTM Sources', dimension: 'utm_source', endpoint: '/utm_sources', dimensionLabel: 'UTM Source', defaultOrder: ["visitors", SortDirection.desc] }
+    info: {
+      title: 'Top UTM sources',
+      dimension: 'utm_source',
+      endpoint: '/utm_sources',
+      dimensionLabel: 'UTM source',
+      defaultOrder: ['visitors', SortDirection.desc]
+    }
   },
   utm_campaigns: {
-    info: { title: 'Top UTM Campaigns', dimension: 'utm_campaign', endpoint: '/utm_campaigns', dimensionLabel: 'UTM Campaign', defaultOrder: ["visitors", SortDirection.desc] }
+    info: {
+      title: 'Top UTM campaigns',
+      dimension: 'utm_campaign',
+      endpoint: '/utm_campaigns',
+      dimensionLabel: 'UTM campaign',
+      defaultOrder: ['visitors', SortDirection.desc]
+    }
   },
   utm_contents: {
-    info: { title: 'Top UTM Contents', dimension: 'utm_content', endpoint: '/utm_contents', dimensionLabel: 'UTM Content', defaultOrder: ["visitors", SortDirection.desc] }
+    info: {
+      title: 'Top UTM contents',
+      dimension: 'utm_content',
+      endpoint: '/utm_contents',
+      dimensionLabel: 'UTM content',
+      defaultOrder: ['visitors', SortDirection.desc]
+    }
   },
   utm_terms: {
-    info: { title: 'Top UTM Terms', dimension: 'utm_term', endpoint: '/utm_terms', dimensionLabel: 'UTM Term', defaultOrder: ["visitors", SortDirection.desc] }
-  },
+    info: {
+      title: 'Top UTM terms',
+      dimension: 'utm_term',
+      endpoint: '/utm_terms',
+      dimensionLabel: 'UTM term',
+      defaultOrder: ['visitors', SortDirection.desc]
+    }
+  }
 }
 
 function SourcesModal({ currentView }) {
-  const { query } = useQueryContext();
-  const site = useSiteContext();
+  const { query } = useQueryContext()
+  const site = useSiteContext()
+
+  /*global BUILD_EXTRA*/
+  const showRevenueMetrics = BUILD_EXTRA && revenueAvailable(query, site)
 
   let reportInfo = VIEWS[currentView].info
-  reportInfo = {...reportInfo, endpoint: url.apiPath(site, reportInfo.endpoint)}
+  reportInfo = {
+    ...reportInfo,
+    endpoint: url.apiPath(site, reportInfo.endpoint)
+  }
 
-  const getFilterInfo = useCallback((listItem) => {
-    return {
-      prefix: reportInfo.dimension,
-      filter: ["is", reportInfo.dimension, [listItem.name]]
-    }
-  }, [reportInfo.dimension])
+  const getFilterInfo = useCallback(
+    (listItem) => {
+      return {
+        prefix: reportInfo.dimension,
+        filter: ['is', reportInfo.dimension, [listItem.name]]
+      }
+    },
+    [reportInfo.dimension]
+  )
 
-  const addSearchFilter = useCallback((query, searchString) => {
-    return addFilter(query, ['contains', reportInfo.dimension, [searchString]])
-  }, [reportInfo.dimension])
+  const addSearchFilter = useCallback(
+    (query, searchString) => {
+      return addFilter(query, [
+        'contains',
+        reportInfo.dimension,
+        [searchString],
+        { case_sensitive: false }
+      ])
+    },
+    [reportInfo.dimension]
+  )
 
   function chooseMetrics() {
-    if (hasGoalFilter(query)) {
+    if (hasConversionGoalFilter(query)) {
       return [
         metrics.createTotalVisitors(),
-        metrics.createVisitors({ renderLabel: (_query) => 'Conversions', width: 'w-28' }),
-        metrics.createConversionRate()
-      ]
+        metrics.createVisitors({
+          renderLabel: (_query) => 'Conversions',
+          width: 'w-28'
+        }),
+        metrics.createConversionRate(),
+        showRevenueMetrics && metrics.createTotalRevenue(),
+        showRevenueMetrics && metrics.createAverageRevenue()
+      ].filter((metric) => !!metric)
     }
 
     if (isRealTimeDashboard(query)) {
       return [
-        metrics.createVisitors({ renderLabel: (_query) => 'Current visitors', width: 'w-36' })
+        metrics.createVisitors({
+          renderLabel: (_query) => 'Current visitors',
+          width: 'w-32'
+        })
       ]
     }
 
     return [
-      metrics.createVisitors({ renderLabel: (_query) => "Visitors" }),
+      metrics.createVisitors({ renderLabel: (_query) => 'Visitors' }),
       metrics.createBounceRate(),
       metrics.createVisitDuration()
     ]

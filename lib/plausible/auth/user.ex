@@ -1,15 +1,3 @@
-defimpl Bamboo.Formatter, for: Plausible.Auth.User do
-  def format_email_address(user, _opts) do
-    {user.name, user.email}
-  end
-end
-
-defimpl FunWithFlags.Actor, for: Plausible.Auth.User do
-  def id(%{id: id}) do
-    "user:#{id}"
-  end
-end
-
 defmodule Plausible.Auth.User do
   use Plausible
   use Ecto.Schema
@@ -19,8 +7,20 @@ defmodule Plausible.Auth.User do
 
   @required [:email, :name, :password]
 
-  @trial_accept_traffic_until_offset_days 14
-  @susbscription_accept_traffic_until_offset_days 30
+  on_ee do
+    @derive {Plausible.Audit.Encoder,
+             only: [
+               :id,
+               :email,
+               :name,
+               :email_verified,
+               :previous_email,
+               :totp_enabled,
+               :last_team_identifier,
+               :sso_integration,
+               :sso_domain
+             ]}
+  end
 
   schema "users" do
     field :email, :string
@@ -30,18 +30,12 @@ defmodule Plausible.Auth.User do
     field :password_confirmation, :string, virtual: true
     field :name, :string
     field :last_seen, :naive_datetime
-    field :trial_expiry_date, :date
     field :theme, Ecto.Enum, values: [:system, :light, :dark]
     field :email_verified, :boolean
     field :previous_email, :string
-    field :accept_traffic_until, :date
 
     # Field for purely informational purposes in CRM context
     field :notes, :string
-
-    # A field only used as a manual override - allow subscribing
-    # to any plan, even when exceeding its pageview limit
-    field :allow_next_upgrade_override, :boolean
 
     # Fields for TOTP authentication. See `Plausible.Auth.TOTP`.
     field :totp_enabled, :boolean, default: false
@@ -49,16 +43,30 @@ defmodule Plausible.Auth.User do
     field :totp_token, :string
     field :totp_last_used_at, :naive_datetime
 
-    embeds_one :grace_period, Plausible.Auth.GracePeriod, on_replace: :update
+    # for context perseverance across sessions
+    field :last_team_identifier, Ecto.UUID
+
+    on_ee do
+      # Fields for SSO
+      field :type, Ecto.Enum, values: [:standard, :sso]
+      field :sso_identity_id, :string
+      field :last_sso_login, :naive_datetime
+
+      belongs_to :sso_integration, Plausible.Auth.SSO.Integration, on_replace: :nilify
+      belongs_to :sso_domain, Plausible.Auth.SSO.Domain, on_replace: :nilify
+    end
 
     has_many :sessions, Plausible.Auth.UserSession
-    has_many :site_memberships, Plausible.Site.Membership
     has_many :team_memberships, Plausible.Teams.Membership
-    has_many :sites, through: [:site_memberships, :site]
     has_many :api_keys, Plausible.Auth.ApiKey
     has_one :google_auth, Plausible.Site.GoogleAuth
-    has_one :subscription, Plausible.Billing.Subscription
-    has_one :enterprise_plan, Plausible.Billing.EnterprisePlan
+    has_many :owner_memberships, Plausible.Teams.Membership, where: [role: :owner]
+    has_many :owned_teams, through: [:owner_memberships, :team]
+
+    on_ce do
+      # we only need this for backfill teams migration to work; let's figure out how to safely remove later on
+      field :trial_expiry_date, :date
+    end
 
     timestamps()
   end
@@ -71,7 +79,6 @@ defmodule Plausible.Auth.User do
     |> validate_confirmation(:password, required: true)
     |> validate_password_strength()
     |> hash_password()
-    |> start_trial()
     |> set_email_verification_status()
     |> unique_constraint(:email)
   end
@@ -122,33 +129,9 @@ defmodule Plausible.Auth.User do
 
   def changeset(user, attrs \\ %{}) do
     user
-    |> cast(attrs, [
-      :email,
-      :name,
-      :email_verified,
-      :theme,
-      :trial_expiry_date,
-      :allow_next_upgrade_override,
-      :accept_traffic_until,
-      :notes
-    ])
+    |> cast(attrs, [:email, :name, :email_verified, :theme, :notes])
     |> validate_required([:email, :name, :email_verified])
-    |> maybe_bump_accept_traffic_until()
     |> unique_constraint(:email)
-  end
-
-  defp maybe_bump_accept_traffic_until(changeset) do
-    expiry_change = get_change(changeset, :trial_expiry_date)
-
-    if expiry_change do
-      put_change(
-        changeset,
-        :accept_traffic_until,
-        Date.add(expiry_change, @trial_accept_traffic_until_offset_days)
-      )
-    else
-      changeset
-    end
   end
 
   def set_password(user, password) do
@@ -178,23 +161,6 @@ defmodule Plausible.Auth.User do
   end
 
   def hash_password(changeset), do: changeset
-
-  def remove_trial_expiry(user) do
-    change(user, trial_expiry_date: nil)
-  end
-
-  def start_trial(user) do
-    trial_expiry = trial_expiry()
-
-    change(user,
-      trial_expiry_date: trial_expiry,
-      accept_traffic_until: Date.add(trial_expiry, @trial_accept_traffic_until_offset_days)
-    )
-  end
-
-  def end_trial(user) do
-    change(user, trial_expiry_date: Date.utc_today() |> Date.shift(day: -1))
-  end
 
   def password_strength(changeset) do
     case get_field(changeset, :password) do
@@ -237,10 +203,9 @@ defmodule Plausible.Auth.User do
     Path.join(PlausibleWeb.Endpoint.url(), ["avatar/", hash])
   end
 
-  def trial_accept_traffic_until_offset_days(), do: @trial_accept_traffic_until_offset_days
-
-  def subscription_accept_traffic_until_offset_days(),
-    do: @susbscription_accept_traffic_until_offset_days
+  def profile_img_url(email) when is_binary(email) do
+    profile_img_url(%__MODULE__{email: email})
+  end
 
   defp validate_email_changed(changeset) do
     if !get_change(changeset, :email) && !changeset.errors[:email] do
@@ -297,14 +262,6 @@ defmodule Plausible.Auth.User do
     |> Enum.uniq()
   end
 
-  defp trial_expiry() do
-    on_ee do
-      Date.utc_today() |> Date.shift(day: 30)
-    else
-      Date.utc_today() |> Date.shift(year: 100)
-    end
-  end
-
   defp set_email_verification_status(user) do
     on_ee do
       change(user, email_verified: false)
@@ -313,5 +270,17 @@ defmodule Plausible.Auth.User do
       must_verify? = Keyword.fetch!(selfhosted_config, :enable_email_verification)
       change(user, email_verified: not must_verify?)
     end
+  end
+end
+
+defimpl Bamboo.Formatter, for: Plausible.Auth.User do
+  def format_email_address(user, _opts) do
+    {user.name, user.email}
+  end
+end
+
+defimpl FunWithFlags.Actor, for: Plausible.Auth.User do
+  def id(%{id: id}) do
+    "user:#{id}"
   end
 end

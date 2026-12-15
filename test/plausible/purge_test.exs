@@ -2,13 +2,13 @@ defmodule Plausible.PurgeTest do
   use Plausible.DataCase
 
   setup do
-    user = insert(:user)
-    site = insert(:site, members: [user], stats_start_date: ~D[2005-01-01])
+    user = new_user()
+    site = new_site(owner: user, stats_start_date: ~D[2005-01-01])
 
     import_params = %{
       source: :universal_analytics,
       start_date: ~D[2005-01-01],
-      end_date: Timex.today()
+      end_date: Date.utc_today()
     }
 
     [site_import1, site_import2] =

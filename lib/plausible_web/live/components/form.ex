@@ -18,7 +18,7 @@ defmodule PlausibleWeb.Live.Components.Form do
   <.input name="my-input" errors={["oh no!"]} />
   """
 
-  @default_input_class "text-sm dark:bg-gray-900 block pl-3.5 py-2.5 border-gray-300 dark:border-gray-500 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 rounded-md"
+  @default_input_class "text-sm text-gray-900 dark:text-white dark:bg-gray-750 block pl-3.5 py-2.5 border-gray-300 dark:border-gray-800 transition-all duration-150 focus:outline-none focus:ring-3 focus:ring-indigo-500/20 dark:focus:ring-indigo-500/25 focus:border-indigo-500 rounded-md disabled:bg-gray-100 disabled:dark:bg-gray-800 disabled:border-gray-200 disabled:dark:border-gray-800 disabled:text-gray-900/40 disabled:dark:text-white/30 disabled:cursor-not-allowed"
 
   attr(:id, :any, default: nil)
   attr(:name, :any)
@@ -52,9 +52,12 @@ defmodule PlausibleWeb.Live.Components.Form do
 
   attr(:mt?, :boolean, default: true)
   attr(:max_one_error, :boolean, default: false)
+  slot(:help_content)
   slot(:inner_block)
 
   def input(%{field: %Phoenix.HTML.FormField{} = field} = assigns) do
+    errors = if Phoenix.Component.used_input?(field), do: field.errors, else: []
+
     assigns
     |> assign(
       field: nil,
@@ -63,7 +66,7 @@ defmodule PlausibleWeb.Live.Components.Form do
       mt?: assigns.mt?,
       width: assigns.width
     )
-    |> assign(:errors, Enum.map(field.errors, &translate_error(&1)))
+    |> assign(:errors, Enum.map(errors, &translate_error(&1)))
     |> assign_new(:name, fn -> if assigns.multiple, do: field.name <> "[]", else: field.name end)
     |> assign_new(:value, fn -> field.value end)
     |> input()
@@ -71,35 +74,98 @@ defmodule PlausibleWeb.Live.Components.Form do
 
   def input(%{type: "select"} = assigns) do
     ~H"""
-    <div phx-feedback-for={@name} class={@mt? && "mt-2"}>
-      <.label for={@id} class="mb-2"><%= @label %></.label>
+    <div class={@mt? && "mt-6"}>
+      <.label
+        :if={@label != nil and @label != ""}
+        for={@id}
+        class={if @help_text, do: "mb-0.5", else: "mb-1.5"}
+      >
+        {@label}
+      </.label>
 
       <p :if={@help_text} class="text-gray-500 dark:text-gray-400 mb-2 text-sm">
-        <%= @help_text %>
+        {@help_text}
       </p>
       <select id={@id} name={@name} multiple={@multiple} class={[@class, @width]} {@rest}>
-        <option :if={@prompt} value=""><%= @prompt %></option>
-        <%= Phoenix.HTML.Form.options_for_select(@options, @value) %>
+        <option :if={@prompt} value="">{@prompt}</option>
+        {Phoenix.HTML.Form.options_for_select(@options, @value)}
       </select>
-      <.error :for={msg <- @errors}><%= msg %></.error>
+      <.error :for={msg <- @errors}>{msg}</.error>
     </div>
     """
   end
 
   def input(%{type: "checkbox"} = assigns) do
+    assigns =
+      assign_new(assigns, :checked, fn ->
+        Phoenix.HTML.Form.normalize_value("checkbox", assigns[:value])
+      end)
+
     ~H"""
-    <div
-      phx-feedback-for={@name}
-      class={["flex flex-inline items-center sm:justify-start justify-center gap-x-2", @mt? && "mt-2"]}
-    >
+    <div class={[
+      @mt? && "mt-2"
+    ]}>
+      <.label
+        for={@id}
+        class="font-normal gap-x-2 flex flex-inline items-center sm:justify-start justify-center "
+      >
+        <input type="hidden" name={@name} value="false" disabled={@rest[:disabled]} />
+        <input
+          type="checkbox"
+          value="true"
+          checked={@checked}
+          id={@id}
+          name={@name}
+          class="block size-5 rounded-sm dark:bg-gray-600 border-gray-300 dark:border-gray-600 text-indigo-600"
+          {@rest}
+        />
+        {@label}
+      </.label>
+    </div>
+    """
+  end
+
+  def input(%{type: "radio"} = assigns) do
+    ~H"""
+    <div class={[
+      "flex flex-inline justify-start gap-x-3"
+    ]}>
       <input
-        type="checkbox"
-        value={@value || "true"}
+        type="radio"
+        value={@value}
         id={@id}
         name={@name}
-        class="block h-5 w-5 rounded dark:bg-gray-700 border-gray-300 text-indigo-600 focus:ring-indigo-600"
+        checked={assigns[:checked]}
+        class="block dark:bg-gray-900 size-4.5 mt-px cursor-pointer text-indigo-600 border-gray-400 dark:border-gray-600 checked:border-indigo-600 dark:checked:border-white"
+        {@rest}
       />
-      <.label for={@id}><%= @label %></.label>
+      <.label :if={@label} class="flex flex-col flex-inline" for={@id}>
+        <span>{@label}</span>
+
+        <span
+          :if={@help_text || @help_content != []}
+          class="text-gray-500 dark:text-gray-400 mb-2 text-sm text-pretty"
+        >
+          {@help_text}
+          {render_slot(@help_content)}
+        </span>
+      </.label>
+    </div>
+    """
+  end
+
+  def input(%{type: "textarea"} = assigns) do
+    ~H"""
+    <div class={@mt? && "mt-6"}>
+      <.label class="mb-1.5" for={@id}>{@label}</.label>
+      <textarea
+        id={@id}
+        rows={@rest[:rows] || "6"}
+        name={@name}
+        class="block w-full textarea border-1 border-gray-300 rounded-md p-4 text-sm text-gray-700 dark:border-gray-500 dark:bg-gray-900 dark:text-gray-300"
+        {@rest}
+      >{Phoenix.HTML.Form.normalize_value("textarea", @value)}</textarea>
+      <.error :for={msg <- @errors}>{msg}</.error>
     </div>
     """
   end
@@ -116,12 +182,16 @@ defmodule PlausibleWeb.Live.Components.Form do
     assigns = assign(assigns, :errors, errors)
 
     ~H"""
-    <div phx-feedback-for={@name} class={@mt? && "mt-2"}>
-      <.label :if={@label != nil and @label != ""} for={@id} class="mb-2">
-        <%= @label %>
+    <div class={@mt? && "mt-6"}>
+      <.label
+        :if={@label != nil and @label != ""}
+        for={@id}
+        class={if @help_text, do: "mb-0.5", else: "mb-1.5"}
+      >
+        {@label}
       </.label>
       <p :if={@help_text} class="text-gray-500 dark:text-gray-400 mb-2 text-sm">
-        <%= @help_text %>
+        {@help_text}
       </p>
       <input
         type={@type}
@@ -131,9 +201,9 @@ defmodule PlausibleWeb.Live.Components.Form do
         class={[@class, @width, assigns[:rest][:disabled] && "text-gray-500 dark:text-gray-400"]}
         {@rest}
       />
-      <%= render_slot(@inner_block) %>
+      {render_slot(@inner_block)}
       <.error :for={msg <- @errors}>
-        <%= msg %>
+        {msg}
       </.error>
     </div>
     """
@@ -153,7 +223,7 @@ defmodule PlausibleWeb.Live.Components.Form do
     <div>
       <div :if={@label}>
         <.label for={@id} class="mb-2">
-          <%= @label %>
+          {@label}
         </.label>
       </div>
       <div class="relative">
@@ -170,9 +240,9 @@ defmodule PlausibleWeb.Live.Components.Form do
         <a
           onclick={"var input = document.getElementById('#{@id}'); input.focus(); input.select(); document.execCommand('copy'); event.stopPropagation();"}
           href="javascript:void(0)"
-          class="absolute flex items-center text-xs font-medium text-indigo-600 no-underline hover:underline top-3 right-4"
+          class="absolute flex items-center text-xs font-medium text-indigo-600 dark:text-indigo-500 no-underline hover:text-indigo-700 dark:hover:text-indigo-400 top-3 right-4 transition-colors duration-150"
         >
-          <Heroicons.document_duplicate class="pr-1 text-indigo-600 dark:text-indigo-500 w-5 h-5" />
+          <Heroicons.document_duplicate class="mr-1 size-4" />
           <span>
             COPY
           </span>
@@ -218,10 +288,14 @@ defmodule PlausibleWeb.Live.Components.Form do
       |> assign(:too_weak?, too_weak?)
       |> assign(:field, %{field | errors: errors})
       |> assign(:strength, strength)
+      |> assign(
+        :show_meter?,
+        Phoenix.Component.used_input?(field) && (too_weak? || strength.score > 0)
+      )
 
     ~H"""
     <.input field={@field} type="password" autocomplete="new-password" label={@label} id={@id} {@rest}>
-      <.strength_meter :if={@too_weak? or @strength.score > 0} {@strength} />
+      <.strength_meter :if={@show_meter?} {@strength} />
     </.input>
     """
   end
@@ -256,7 +330,7 @@ defmodule PlausibleWeb.Live.Components.Form do
     assigns = assign(assigns, :class, final_class)
 
     ~H"""
-    <p class={@class}>Min <%= @minimum %> characters</p>
+    <p class={@class}>Min {@minimum} characters</p>
     """
   end
 
@@ -311,11 +385,11 @@ defmodule PlausibleWeb.Live.Components.Form do
       >
       </div>
     </div>
-    <p :if={@score <= 2} class="text-sm text-red-500 phx-no-feedback:hidden">
+    <p :if={@score <= 2} class="text-sm text-red-500">
       Password is too weak
     </p>
     <p :if={@feedback} class="text-xs text-gray-500">
-      <%= @feedback %>
+      {@feedback}
     </p>
     """
   end
@@ -330,7 +404,7 @@ defmodule PlausibleWeb.Live.Components.Form do
   def label(assigns) do
     ~H"""
     <label for={@for} class={["text-sm block font-medium dark:text-gray-100", @class]}>
-      <%= render_slot(@inner_block) %>
+      {render_slot(@inner_block)}
     </label>
     """
   end
@@ -342,8 +416,8 @@ defmodule PlausibleWeb.Live.Components.Form do
 
   def error(assigns) do
     ~H"""
-    <p class="flex gap-3 text-sm leading-6 text-red-500 phx-no-feedback:hidden">
-      <%= render_slot(@inner_block) %>
+    <p class="flex gap-3 text-sm leading-6 text-red-500">
+      {render_slot(@inner_block)}
     </p>
     """
   end
@@ -352,5 +426,54 @@ defmodule PlausibleWeb.Live.Components.Form do
     Enum.reduce(opts, msg, fn {key, value}, acc ->
       String.replace(acc, "%{#{key}}", fn _ -> to_string(value) end)
     end)
+  end
+
+  attr :conn, Plug.Conn, required: true
+  attr :name, :string, required: true
+  attr :options, :list, required: true
+  attr :value, :any, default: nil
+  attr :href_base, :string, default: "/"
+  attr :selected_fn, :any, required: true
+
+  def mobile_nav_dropdown(%{options: options} = assigns) do
+    assigns = assign(assigns, :options, flatten_options(options))
+
+    ~H"""
+    <.form for={@conn} class="lg:hidden py-4" data-testid="mobile-nav-dropdown">
+      <.input
+        value={
+          @options
+          |> Enum.find_value(fn {_k, v} ->
+            apply(@selected_fn, [v]) && v
+          end)
+        }
+        name={@name}
+        type="select"
+        options={@options}
+        onchange={"if (event.target.value) { location.href = '#{@href_base}' + event.target.value }"}
+        class="dark:bg-gray-800 mt-1 block w-full pl-3.5 pr-10 py-2.5 text-base border-gray-300 dark:border-gray-500 outline-hidden focus:outline-hidden focus:ring-indigo-500 focus:border-indigo-500 rounded-md dark:text-gray-100"
+      />
+    </.form>
+    """
+  end
+
+  defp flatten_options(options, prefix \\ "") do
+    options
+    |> Enum.map(fn
+      {key, suboptions} when is_list(suboptions) ->
+        flatten_options(suboptions, prefix <> key <> ": ")
+
+      {key, value} when is_binary(value) ->
+        {prefix <> key, value}
+
+      %{value: value, key: key} when is_binary(value) ->
+        {prefix <> key, value}
+
+      %{value: submenu_items, key: parent_key} when is_list(submenu_items) ->
+        Enum.map(submenu_items, fn submenu_item ->
+          {"#{prefix}#{parent_key}: #{submenu_item.key}", submenu_item.value}
+        end)
+    end)
+    |> List.flatten()
   end
 end

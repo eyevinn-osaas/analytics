@@ -2,9 +2,47 @@ defmodule PlausibleWeb.Components.Billing do
   @moduledoc false
 
   use PlausibleWeb, :component
+  use Plausible
 
   require Plausible.Billing.Subscription.Status
-  alias Plausible.Billing.{Subscription, Subscriptions}
+  alias Plausible.Billing.{Subscription, Subscriptions, Plan, Plans, EnterprisePlan}
+
+  attr :site, Plausible.Site, required: false, default: nil
+  attr :current_user, Plausible.Auth.User, required: true
+  attr :current_team, :any, required: true
+  attr :locked?, :boolean, required: true
+  slot :inner_block, required: true
+
+  def feature_gate(assigns) do
+    ~H"""
+    <div id="feature-gate-inner-block-container" class={if(@locked?, do: "pointer-events-none")}>
+      {render_slot(@inner_block)}
+    </div>
+    <div
+      :if={@locked?}
+      id="feature-gate-overlay"
+      class="absolute backdrop-blur-[8px] bg-white/70 dark:bg-gray-800/50 inset-0 flex justify-center items-center"
+    >
+      <div class="px-6 flex flex-col items-center gap-y-3">
+        <div class="flex-shrink-0 bg-white dark:bg-gray-700 max-w-max rounded-md p-2 border border-gray-200 dark:border-gray-600 text-indigo-500">
+          <Heroicons.lock_closed solid class="size-6 -mt-px pb-px" />
+        </div>
+        <div class="flex flex-col gap-y-1.5 items-center">
+          <h3 class="font-medium text-gray-900 dark:text-gray-100">
+            Upgrade to unlock
+          </h3>
+          <span
+            id="lock-notice"
+            class="max-w-sm sm:max-w-md mb-2 text-sm text-gray-600 dark:text-gray-100/60 leading-normal text-center"
+          >
+            To access this feature,
+            <.upgrade_call_to_action current_user={@current_user} current_team={@current_team} />
+          </span>
+        </div>
+      </div>
+    </div>
+    """
+  end
 
   def render_monthly_pageview_usage(%{usage: usage} = assigns)
       when is_map_key(usage, :last_30_days) do
@@ -113,12 +151,12 @@ defmodule PlausibleWeb.Components.Billing do
             class="text-sm dark:text-gray-100"
             x-bind:class={"tab === '#{@tab}' ? 'text-indigo-600 dark:text-indigo-500 font-semibold' : 'font-medium'"}
           >
-            <%= @name %>
+            {@name}
           </span>
           <span class="flex text-xs text-gray-500 dark:text-gray-400">
-            <%= if @disabled,
+            {if @disabled,
               do: "Not available",
-              else: PlausibleWeb.TextHelpers.format_date_range(@date_range) %>
+              else: PlausibleWeb.TextHelpers.format_date_range(@date_range)}
           </span>
         </div>
       </button>
@@ -150,8 +188,8 @@ defmodule PlausibleWeb.Components.Billing do
   def usage_and_limits_table(assigns) do
     ~H"""
     <table class="min-w-full text-gray-900 dark:text-gray-100" {@rest}>
-      <tbody class="divide-y divide-gray-200 dark:divide-gray-600">
-        <%= render_slot(@inner_block) %>
+      <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
+        {render_slot(@inner_block)}
       </tbody>
     </table>
     """
@@ -167,11 +205,11 @@ defmodule PlausibleWeb.Components.Billing do
     ~H"""
     <tr {@rest}>
       <td class={["text-sm py-4 pr-1 sm:whitespace-nowrap text-left", @pad && "pl-6"]}>
-        <%= @title %>
+        {@title}
       </td>
       <td class="text-sm py-4 sm:whitespace-nowrap text-right">
-        <%= Cldr.Number.to_string!(@usage) %>
-        <%= if is_number(@limit), do: "/ #{Cldr.Number.to_string!(@limit)}" %>
+        {PlausibleWeb.TextHelpers.number_format(@usage)}
+        {if is_number(@limit), do: "/ #{PlausibleWeb.TextHelpers.number_format(@limit)}"}
       </td>
     </tr>
     """
@@ -181,21 +219,21 @@ defmodule PlausibleWeb.Components.Billing do
     ~H"""
     <div
       id="monthly-quota-box"
-      class="w-full md:w-1/3 h-32 px-2 py-4 my-4 text-center bg-gray-100 rounded dark:bg-gray-900 w-max-md"
+      class="w-full flex-1 h-32 px-2 py-4 text-center bg-gray-100 rounded-sm dark:bg-gray-800 w-max-md"
     >
       <h4 class="font-black dark:text-gray-100">Monthly quota</h4>
       <div class="py-2 text-xl font-medium dark:text-gray-100">
-        <%= PlausibleWeb.AuthView.subscription_quota(@subscription, format: :long) %>
+        {PlausibleWeb.AuthView.subscription_quota(@subscription, format: :long)}
       </div>
       <.styled_link
         :if={
-          not (Plausible.Auth.enterprise_configured?(@user) &&
+          not (Plausible.Teams.Billing.enterprise_configured?(@team) &&
                  Subscriptions.halted?(@subscription))
         }
         id="#upgrade-or-change-plan-link"
         href={Routes.billing_path(PlausibleWeb.Endpoint, :choose_plan)}
       >
-        <%= change_plan_or_upgrade_text(@subscription) %>
+        {change_plan_or_upgrade_text(@subscription)}
       </.styled_link>
     </div>
     """
@@ -205,13 +243,13 @@ defmodule PlausibleWeb.Components.Billing do
     ~H"""
     <ul class="w-full py-4">
       <li>
-        Up to <b><%= present_limit(@plan, :monthly_pageview_limit) %></b> monthly pageviews
+        Up to <b>{present_limit(@plan, :monthly_pageview_limit)}</b> monthly pageviews
       </li>
       <li>
-        Up to <b><%= present_limit(@plan, :site_limit) %></b> sites
+        Up to <b>{present_limit(@plan, :site_limit)}</b> sites
       </li>
       <li>
-        Up to <b><%= present_limit(@plan, :hourly_api_request_limit) %></b> hourly api requests
+        Up to <b>{present_limit(@plan, :hourly_api_request_limit)}</b> hourly api requests
       </li>
     </ul>
     """
@@ -232,52 +270,81 @@ defmodule PlausibleWeb.Components.Billing do
   slot :inner_block, required: true
 
   def paddle_button(assigns) do
+    js_action_expr =
+      start_paddle_checkout_expr(assigns.paddle_product_id, assigns.team, assigns.user)
+
     confirmed =
       if assigns.confirm_message, do: "confirm(\"#{assigns.confirm_message}\")", else: "true"
-
-    passthrough =
-      if assigns.team do
-        "user:#{assigns.user.id};team:#{assigns.team.id}"
-      else
-        assigns.user.id
-      end
 
     assigns =
       assigns
       |> assign(:confirmed, confirmed)
-      |> assign(:passthrough, passthrough)
+      |> assign(:js_action_expr, js_action_expr)
 
     ~H"""
     <button
       id={@id}
-      onclick={"if (#{@confirmed}) {Paddle.Checkout.open(#{Jason.encode!(%{product: @paddle_product_id, email: @user.email, disableLogout: true, passthrough: @passthrough, success: Routes.billing_path(PlausibleWeb.Endpoint, :upgrade_success), theme: "none"})})}"}
+      onclick={"if (#{@confirmed}) {#{@js_action_expr}}"}
       class={[
-        "text-sm w-full mt-6 block rounded-md py-2 px-3 text-center font-semibold leading-6 text-white",
+        "text-sm w-full mt-6 block rounded-md py-2 px-3 text-center font-semibold leading-6 text-white transition-colors duration-150",
         !@checkout_disabled && "bg-indigo-600 hover:bg-indigo-500",
         @checkout_disabled && "pointer-events-none bg-gray-400 dark:bg-gray-600"
       ]}
     >
-      <%= render_slot(@inner_block) %>
+      {render_slot(@inner_block)}
     </button>
     """
   end
 
-  def paddle_script(assigns) do
-    ~H"""
-    <script type="text/javascript" src="https://cdn.paddle.com/paddle/paddle.js">
-    </script>
-    <script :if={Application.get_env(:plausible, :environment) in ["dev", "staging"]}>
-      Paddle.Environment.set('sandbox')
-    </script>
-    <script>
-      Paddle.Setup({vendor: <%= Application.get_env(:plausible, :paddle) |> Keyword.fetch!(:vendor_id) %> })
-    </script>
-    """
+  if Mix.env() == :dev do
+    def start_paddle_checkout_expr(paddle_product_id, _team, _user) do
+      "window.location = '#{Routes.dev_subscription_path(PlausibleWeb.Endpoint, :create_form, paddle_product_id)}'"
+    end
+
+    def paddle_script(assigns), do: ~H""
+  else
+    def start_paddle_checkout_expr(paddle_product_id, team, user) do
+      passthrough =
+        if team do
+          "ee:#{ee?()};user:#{user.id};team:#{team.id}"
+        else
+          "ee:#{ee?()};user:#{user.id}"
+        end
+
+      paddle_checkout_params =
+        Jason.encode!(%{
+          product: paddle_product_id,
+          email: user.email,
+          disableLogout: true,
+          passthrough: passthrough,
+          success: Routes.billing_path(PlausibleWeb.Endpoint, :upgrade_success),
+          theme: "none"
+        })
+
+      "Paddle.Checkout.open(#{paddle_checkout_params})"
+    end
+
+    def paddle_script(assigns) do
+      ~H"""
+      <script type="text/javascript" src="https://cdn.paddle.com/paddle/paddle.js">
+      </script>
+      <script :if={Application.get_env(:plausible, :environment) == "staging"}>
+        Paddle.Environment.set('sandbox')
+      </script>
+      <script>
+        Paddle.Setup({vendor: <%= Application.get_env(:plausible, :paddle) |> Keyword.fetch!(:vendor_id) %> })
+      </script>
+      """
+    end
   end
 
   def upgrade_link(assigns) do
     ~H"""
-    <.button_link id="upgrade-link-2" href={Routes.billing_path(PlausibleWeb.Endpoint, :choose_plan)}>
+    <.button_link
+      id="upgrade-link-2"
+      href={Routes.billing_path(PlausibleWeb.Endpoint, :choose_plan)}
+      mt?={false}
+    >
       Upgrade
     </.button_link>
     """
@@ -289,4 +356,54 @@ defmodule PlausibleWeb.Components.Billing do
     do: "Upgrade"
 
   defp change_plan_or_upgrade_text(_subscription), do: "Change plan"
+
+  def upgrade_call_to_action(assigns) do
+    user = assigns.current_user
+    site = assigns[:site]
+    team = Plausible.Teams.with_subscription(assigns.current_team)
+
+    current_role =
+      if site do
+        case Plausible.Teams.Memberships.site_role(site, user) do
+          {:ok, {_, site_role}} -> site_role
+          _ -> nil
+        end
+      else
+        if team do
+          {:ok, team_role} = Plausible.Teams.Memberships.team_role(team, user)
+          team_role
+        end
+      end
+
+    upgrade_assistance_required? =
+      case Plans.get_subscription_plan(team && team.subscription) do
+        %Plan{kind: :business} -> true
+        %EnterprisePlan{} -> true
+        _ -> false
+      end
+
+    cond do
+      not is_nil(current_role) and current_role not in [:owner, :billing] ->
+        ~H"ask your team owner to upgrade their subscription."
+
+      upgrade_assistance_required? ->
+        ~H"""
+        contact
+        <.styled_link href="mailto:hello@plausible.io" class="font-medium">
+          hello@plausible.io
+        </.styled_link>
+        to upgrade your subscription.
+        """
+
+      true ->
+        ~H"""
+        <.styled_link
+          class="inline-block font-medium"
+          href={Routes.billing_path(PlausibleWeb.Endpoint, :choose_plan)}
+        >
+          upgrade your subscription.
+        </.styled_link>
+        """
+    end
+  end
 end

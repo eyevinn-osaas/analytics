@@ -2,7 +2,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
   use PlausibleWeb.ConnCase
 
   describe "GET /api/stats/:domain/custom-prop-values/:prop_key" do
-    setup [:create_user, :log_in, :create_new_site, :create_legacy_site_import]
+    setup [:create_user, :log_in, :create_site, :create_legacy_site_import]
 
     test "returns breakdown by a custom property", %{conn: conn, site: site} do
       prop_key = "parim_s6ber"
@@ -89,13 +89,13 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "K2sna Kalle",
                  "events" => 2,
-                 "percentage" => 66.7
+                 "percentage" => 66.67
                },
                %{
                  "visitors" => 1,
                  "name" => "(none)",
                  "events" => 1,
-                 "percentage" => 33.3
+                 "percentage" => 33.33
                }
              ]
     end
@@ -135,7 +135,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "Teet",
                  "events" => 2,
-                 "percentage" => 33.3
+                 "percentage" => 33.33
                }
              ]
 
@@ -144,14 +144,14 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 1,
                  "name" => "(none)",
                  "events" => 1,
-                 "percentage" => 16.7
+                 "percentage" => 16.67
                }
              ]
     end
   end
 
   describe "GET /api/stats/:domain/custom-prop-values/:prop_key - with goal filter" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "returns property breakdown for goal", %{conn: conn, site: site} do
       populate_stats(site, [
@@ -164,7 +164,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       ])
 
       insert(:goal, %{site: site, event_name: "Signup"})
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
       prop_key = "variant"
 
       conn =
@@ -178,13 +178,13 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "B",
                  "events" => 2,
-                 "conversion_rate" => 33.3
+                 "conversion_rate" => 33.33
                },
                %{
                  "visitors" => 1,
                  "name" => "A",
                  "events" => 1,
-                 "conversion_rate" => 16.7
+                 "conversion_rate" => 16.67
                }
              ]
     end
@@ -200,7 +200,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       ])
 
       insert(:goal, %{site: site, event_name: "Signup"})
-      filters = Jason.encode!(%{goal: "Signup"})
+      filters = Jason.encode!([[:is, "event:goal", ["Signup"]]])
       prop_key = "variant"
 
       conn =
@@ -214,13 +214,13 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "(none)",
                  "events" => 2,
-                 "conversion_rate" => 33.3
+                 "conversion_rate" => 33.33
                },
                %{
                  "visitors" => 1,
                  "name" => "A",
                  "events" => 1,
-                 "conversion_rate" => 16.7
+                 "conversion_rate" => 16.67
                }
              ]
     end
@@ -241,10 +241,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "0"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is, "event:props:cost", ["0"]]
+        ])
 
       conn =
         get(
@@ -278,10 +278,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "(none)"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is, "event:props:cost", ["(none)"]]
+        ])
 
       conn =
         get(
@@ -325,10 +325,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "!0"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is_not, "event:props:cost", ["0"]]
+        ])
 
       conn =
         get(
@@ -368,10 +368,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "!(none)"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is_not, "event:props:cost", ["(none)"]]
+        ])
 
       conn =
         get(
@@ -415,10 +415,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "0|1"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is, "event:props:cost", ["0", "1"]]
+        ])
 
       conn =
         get(
@@ -466,10 +466,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "1|(none)"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is, "event:props:cost", ["1", "(none)"]]
+        ])
 
       conn =
         get(
@@ -524,10 +524,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "!0|0.01"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is_not, "event:props:cost", ["0", "0.01"]]
+        ])
 
       conn =
         get(
@@ -575,10 +575,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "Purchase"})
 
       filters =
-        Jason.encode!(%{
-          goal: "Purchase",
-          props: %{cost: "!0|(none)"}
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["Purchase"]],
+          [:is_not, "event:props:cost", ["0", "(none)"]]
+        ])
 
       conn =
         get(
@@ -605,7 +605,11 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       ])
 
       insert(:goal, %{site: site, page_path: "/register"})
-      filters = Jason.encode!(%{goal: "Visit /register"})
+
+      filters =
+        Jason.encode!([
+          [:is, "event:goal", ["Visit /register"]]
+        ])
 
       conn =
         get(
@@ -638,7 +642,13 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       ])
 
       insert(:goal, %{site: site, event_name: "Signup"})
-      filters = Jason.encode!(%{goal: "Signup", props: %{"variant" => "B"}})
+
+      filters =
+        Jason.encode!([
+          [:is, "event:goal", ["Signup"]],
+          [:is, "event:props:variant", ["B"]]
+        ])
+
       prop_key = "variant"
 
       conn =
@@ -678,11 +688,11 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "ButtonClick"})
 
       filters =
-        Jason.encode!(%{
-          goal: "ButtonClick",
-          props: %{variant: "A"},
-          utm_campaign: "campaignA"
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["ButtonClick"]],
+          [:is, "visit:utm_campaign", ["campaignA"]],
+          [:is, "event:props:variant", ["A"]]
+        ])
 
       prop_key = "variant"
 
@@ -724,10 +734,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
       insert(:goal, %{site: site, event_name: "ButtonClick"})
 
       filters =
-        Jason.encode!(%{
-          goal: "ButtonClick",
-          source: "Google"
-        })
+        Jason.encode!([
+          [:is, "event:goal", ["ButtonClick"]],
+          [:is, "visit:source", ["Google"]]
+        ])
 
       prop_key = "variant"
 
@@ -782,7 +792,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         display_name: "PaymentEUR"
       })
 
-      filters = Jason.encode!(%{goal: "PaymentEUR"})
+      filters =
+        Jason.encode!([
+          [:is, "event:goal", ["PaymentEUR"]]
+        ])
 
       conn =
         get(
@@ -795,17 +808,37 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "true",
                  "events" => 2,
-                 "conversion_rate" => 66.7,
-                 "total_revenue" => %{"long" => "€112.00", "short" => "€112.0", "value" => 112.00},
-                 "average_revenue" => %{"long" => "€56.00", "short" => "€56.0", "value" => 56.00}
+                 "conversion_rate" => 66.67,
+                 "total_revenue" => %{
+                   "long" => "€112.00",
+                   "short" => "€112.0",
+                   "value" => 112.00,
+                   "currency" => "EUR"
+                 },
+                 "average_revenue" => %{
+                   "long" => "€56.00",
+                   "short" => "€56.0",
+                   "value" => 56.00,
+                   "currency" => "EUR"
+                 }
                },
                %{
                  "visitors" => 1,
                  "name" => "false",
                  "events" => 1,
-                 "conversion_rate" => 33.3,
-                 "total_revenue" => %{"long" => "€8.00", "short" => "€8.0", "value" => 8.00},
-                 "average_revenue" => %{"long" => "€8.00", "short" => "€8.0", "value" => 8.00}
+                 "conversion_rate" => 33.33,
+                 "total_revenue" => %{
+                   "long" => "€8.00",
+                   "short" => "€8.0",
+                   "value" => 8.00,
+                   "currency" => "EUR"
+                 },
+                 "average_revenue" => %{
+                   "long" => "€8.00",
+                   "short" => "€8.0",
+                   "value" => 8.00,
+                   "currency" => "EUR"
+                 }
                }
              ]
     end
@@ -843,7 +876,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "Payment|Payment2"})
+      filters =
+        Jason.encode!([
+          [:is, "event:goal", ["Payment", "Payment2"]]
+        ])
 
       conn =
         get(
@@ -856,17 +892,37 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "true",
                  "events" => 2,
-                 "conversion_rate" => 66.7,
-                 "total_revenue" => %{"long" => "€80.00", "short" => "€80.0", "value" => 80.0},
-                 "average_revenue" => %{"long" => "€40.00", "short" => "€40.0", "value" => 40.0}
+                 "conversion_rate" => 66.67,
+                 "total_revenue" => %{
+                   "long" => "€80.00",
+                   "short" => "€80.0",
+                   "value" => 80.0,
+                   "currency" => "EUR"
+                 },
+                 "average_revenue" => %{
+                   "long" => "€40.00",
+                   "short" => "€40.0",
+                   "value" => 40.0,
+                   "currency" => "EUR"
+                 }
                },
                %{
                  "visitors" => 1,
                  "name" => "false",
                  "events" => 1,
-                 "conversion_rate" => 33.3,
-                 "total_revenue" => %{"long" => "€10.00", "short" => "€10.0", "value" => 10.0},
-                 "average_revenue" => %{"long" => "€10.00", "short" => "€10.0", "value" => 10.0}
+                 "conversion_rate" => 33.33,
+                 "total_revenue" => %{
+                   "long" => "€10.00",
+                   "short" => "€10.0",
+                   "value" => 10.0,
+                   "currency" => "EUR"
+                 },
+                 "average_revenue" => %{
+                   "long" => "€10.00",
+                   "short" => "€10.0",
+                   "value" => 10.0,
+                   "currency" => "EUR"
+                 }
                }
              ]
     end
@@ -886,7 +942,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         )
       ])
 
-      filters = Jason.encode!(%{goal: "Payment|AddToCart"})
+      filters =
+        Jason.encode!([
+          [:is, "event:goal", ["Payment", "AddToCart"]]
+        ])
 
       conn =
         get(
@@ -906,7 +965,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
   end
 
   describe "GET /api/stats/:domain/custom-prop-values/:prop_key - other filters" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "returns prop-breakdown with a page filter", %{conn: conn, site: site} do
       prop_key = "parim_s6ber"
@@ -916,7 +975,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         build(:pageview, pathname: "/sipsik", "meta.key": [prop_key], "meta.value": ["Sipsik"])
       ])
 
-      filters = Jason.encode!(%{page: "/sipsik"})
+      filters = Jason.encode!([[:is, "event:page", ["/sipsik"]]])
 
       conn =
         get(
@@ -946,7 +1005,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         )
       ])
 
-      filters = Jason.encode!(%{browser: "Chrome"})
+      filters = Jason.encode!([[:is, "visit:browser", ["Chrome"]]])
 
       conn =
         get(
@@ -973,7 +1032,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         build(:pageview, "meta.key": [prop_key], "meta.value": ["Sipsik"])
       ])
 
-      filters = Jason.encode!(%{props: %{parim_s6ber: "Sipsik"}})
+      filters =
+        Jason.encode!([
+          [:is, "event:props:parim_s6ber", ["Sipsik"]]
+        ])
 
       conn =
         get(
@@ -1004,7 +1066,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         build(:pageview)
       ])
 
-      filters = Jason.encode!(%{props: %{parim_s6ber: "!(none)"}})
+      filters =
+        Jason.encode!([
+          [:is_not, "event:props:parim_s6ber", ["(none)"]]
+        ])
 
       conn =
         get(
@@ -1017,13 +1082,13 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "K2sna Kalle",
                  "events" => 2,
-                 "percentage" => 66.7
+                 "percentage" => 66.67
                },
                %{
                  "visitors" => 1,
                  "name" => "Sipsik",
                  "events" => 1,
-                 "percentage" => 33.3
+                 "percentage" => 33.33
                }
              ]
     end
@@ -1040,7 +1105,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         build(:pageview)
       ])
 
-      filters = Jason.encode!(%{props: %{key: "~bar"}})
+      filters =
+        Jason.encode!([
+          [:contains, "event:props:key", ["bar"]]
+        ])
 
       conn =
         get(
@@ -1053,13 +1121,13 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
                  "visitors" => 2,
                  "name" => "bar",
                  "events" => 2,
-                 "percentage" => 66.7
+                 "percentage" => 66.67
                },
                %{
                  "visitors" => 1,
                  "name" => "foobar",
                  "events" => 1,
-                 "percentage" => 33.3
+                 "percentage" => 33.33
                }
              ]
     end
@@ -1078,7 +1146,11 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         build(:pageview)
       ])
 
-      filters = Jason.encode!(%{props: %{key: "~bar", other: "1"}})
+      filters =
+        Jason.encode!([
+          [:contains, "event:props:key", ["bar"]],
+          [:is, "event:props:other", ["1"]]
+        ])
 
       conn =
         get(
@@ -1104,33 +1176,33 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
   end
 
   describe "GET /api/stats/:domain/custom-prop-values/:prop_key - for a Growth subscription" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
-    setup %{user: user, site: site} do
-      insert(:growth_subscription, user: user)
-
-      populate_stats(site, [
-        build(:pageview,
-          "meta.key": ["url", "path", "author"],
-          "meta.value": ["one", "two", "three"]
-        )
-      ])
-
+    setup %{user: user} do
+      subscribe_to_growth_plan(user)
       :ok
     end
 
-    test "returns breakdown for internally used prop keys", %{conn: conn, site: site} do
-      [%{"visitors" => 1, "name" => "one"}] =
-        conn
-        |> get("/api/stats/#{site.domain}/custom-prop-values/url?period=day")
-        |> json_response(200)
-        |> Map.get("results")
+    for special_prop <- Plausible.Props.internal_keys() do
+      test "returns breakdown for the internally used #{special_prop} prop key", %{
+        site: site,
+        conn: conn
+      } do
+        populate_stats(site, [
+          build(:pageview,
+            "meta.key": [unquote(special_prop)],
+            "meta.value": ["some_value"]
+          )
+        ])
 
-      [%{"visitors" => 1, "name" => "two"}] =
-        conn
-        |> get("/api/stats/#{site.domain}/custom-prop-values/path?period=day")
-        |> json_response(200)
-        |> Map.get("results")
+        assert [%{"visitors" => 1, "name" => "some_value"}] =
+                 conn
+                 |> get(
+                   "/api/stats/#{site.domain}/custom-prop-values/#{unquote(special_prop)}?period=day"
+                 )
+                 |> json_response(200)
+                 |> Map.get("results")
+      end
     end
 
     test "returns 402 'upgrade required' for any other prop key", %{conn: conn, site: site} do
@@ -1144,7 +1216,7 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
   end
 
   describe "with imported data" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "gracefully ignores unsupported WP Search Queries goal for imported data", %{
       conn: conn,
@@ -1167,7 +1239,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
         build(:imported_visitors, visitors: 9)
       ])
 
-      filters = Jason.encode!(%{goal: "WP Search Queries"})
+      filters =
+        Jason.encode!([
+          [:is, "event:goal", ["WP Search Queries"]]
+        ])
 
       conn =
         get(
@@ -1185,61 +1260,66 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
              ]
     end
 
-    test "returns path breakdown for 404 goal", %{conn: conn, site: site} do
-      insert(:goal, event_name: "404", site: site)
-      site_import = insert(:site_import, site: site)
+    for goal_name <- Plausible.Goals.SystemGoals.goals_with_path() do
+      test "returns path breakdown for #{goal_name} goal", %{conn: conn, site: site} do
+        insert(:goal, event_name: unquote(goal_name), site: site)
+        site_import = insert(:site_import, site: site)
 
-      populate_stats(site, site_import.id, [
-        build(:event,
-          name: "404",
-          "meta.key": ["path"],
-          "meta.value": ["/some/path/first.bin"]
-        ),
-        build(:imported_custom_events,
-          name: "404",
-          visitors: 2,
-          events: 5,
-          path: "/some/path/first.bin"
-        ),
-        build(:imported_custom_events,
-          name: "404",
-          visitors: 5,
-          events: 10,
-          path: "/some/path/second.bin"
-        ),
-        build(:imported_custom_events,
-          name: "view_search_results",
-          visitors: 100,
-          events: 200
-        ),
-        build(:imported_visitors, visitors: 9)
-      ])
+        populate_stats(site, site_import.id, [
+          build(:event,
+            name: unquote(goal_name),
+            "meta.key": ["path"],
+            "meta.value": ["/some/path/first.bin"]
+          ),
+          build(:imported_custom_events,
+            name: unquote(goal_name),
+            visitors: 2,
+            events: 5,
+            path: "/some/path/first.bin"
+          ),
+          build(:imported_custom_events,
+            name: unquote(goal_name),
+            visitors: 5,
+            events: 10,
+            path: "/some/path/second.bin"
+          ),
+          build(:imported_custom_events,
+            name: "view_search_results",
+            visitors: 100,
+            events: 200
+          ),
+          build(:imported_visitors, visitors: 9)
+        ])
 
-      filters = Jason.encode!(%{goal: "404"})
+        filters =
+          Jason.encode!([
+            [:is, "event:goal", [unquote(goal_name)]]
+          ])
 
-      conn =
-        get(
-          conn,
-          "/api/stats/#{site.domain}/custom-prop-values/path?period=day&with_imported=true&filters=#{filters}"
-        )
+        conn =
+          get(
+            conn,
+            "/api/stats/#{site.domain}/custom-prop-values/path?period=day&with_imported=true&filters=#{filters}"
+          )
 
-      assert json_response(conn, 200)["results"] == [
-               %{
-                 "visitors" => 5,
-                 "name" => "/some/path/second.bin",
-                 "events" => 10,
-                 "conversion_rate" => 50.0
-               },
-               %{
-                 "visitors" => 3,
-                 "name" => "/some/path/first.bin",
-                 "events" => 6,
-                 "conversion_rate" => 30.0
-               }
-             ]
+        assert json_response(conn, 200)["results"] == [
+                 %{
+                   "visitors" => 5,
+                   "name" => "/some/path/second.bin",
+                   "events" => 10,
+                   "conversion_rate" => 50.0
+                 },
+                 %{
+                   "visitors" => 3,
+                   "name" => "/some/path/first.bin",
+                   "events" => 6,
+                   "conversion_rate" => 30.0
+                 }
+               ]
+      end
     end
 
-    for goal_name <- ["Outbound Link: Click", "File Download", "Cloaked Link: Click"] do
+    for goal_name <- Plausible.Goals.SystemGoals.goals_with_url() do
       test "returns url breakdown for #{goal_name} goal", %{conn: conn, site: site} do
         insert(:goal, event_name: unquote(goal_name), site: site)
         site_import = insert(:site_import, site: site)
@@ -1270,7 +1350,10 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
           build(:imported_visitors, visitors: 9)
         ])
 
-        filters = Jason.encode!(%{goal: unquote(goal_name)})
+        filters =
+          Jason.encode!([
+            [:is, "event:goal", [unquote(goal_name)]]
+          ])
 
         conn =
           get(
@@ -1329,7 +1412,11 @@ defmodule PlausibleWeb.Api.StatsController.CustomPropBreakdownTest do
           build(:imported_visitors, visitors: 9)
         ])
 
-        filters = Jason.encode!(%{goal: unquote(goal_name), props: %{url: "https://two.com"}})
+        filters =
+          Jason.encode!([
+            [:is, "event:goal", [unquote(goal_name)]],
+            [:is, "event:props:url", ["https://two.com"]]
+          ])
 
         conn =
           get(

@@ -4,7 +4,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
   describe "GET /api/stats/:domain/suggestions/:filter_name" do
     setup [:create_user, :log_in, :create_site]
 
-    test "returns suggestions for pages without a query", %{conn: conn, site: site} do
+    test "returns suggestions for pages with empty query", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview, timestamp: ~N[2019-01-01 23:00:00], pathname: "/"),
         build(:pageview, timestamp: ~N[2019-01-01 23:00:00], pathname: "/register"),
@@ -12,7 +12,8 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:pageview, timestamp: ~N[2019-01-01 23:00:01], pathname: "/irrelevant")
       ])
 
-      conn = get(conn, "/api/stats/#{site.domain}/suggestions/page?period=month&date=2019-01-01")
+      conn =
+        get(conn, "/api/stats/#{site.domain}/suggestions/page?period=month&date=2019-01-01&q=")
 
       assert json_response(conn, 200) == [
                %{"label" => "/", "value" => "/"},
@@ -50,9 +51,26 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
     end
 
     test "returns suggestions for goals", %{conn: conn, site: site} do
-      conn = get(conn, "/api/stats/#{site.domain}/suggestions/goal?period=month&date=2019-01-01")
+      conn =
+        get(conn, "/api/stats/#{site.domain}/suggestions/goal?period=month&date=2019-01-01&q=")
 
       assert json_response(conn, 200) == []
+    end
+
+    test "returns suggestions for configured site goals but not all event names", %{
+      conn: conn,
+      site: site
+    } do
+      insert(:goal, site: site, event_name: "Signup")
+
+      populate_stats(site, [
+        build(:event, name: "Signup", timestamp: ~N[2019-01-01 00:00:00]),
+        build(:event, name: "another", timestamp: ~N[2019-01-01 00:00:00])
+      ])
+
+      conn = get(conn, "/api/stats/#{site.domain}/suggestions/goal?period=day&date=2019-01-01&q=")
+
+      assert json_response(conn, 200) == [%{"label" => "Signup", "value" => "Signup"}]
     end
 
     test "returns suggestions for sources", %{conn: conn, site: site} do
@@ -66,9 +84,10 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/source?period=month&date=2019-01-01")
+        get(conn, "/api/stats/#{site.domain}/suggestions/source?period=month&date=2019-01-01&q=")
 
       assert json_response(conn, 200) == [
+               %{"label" => "Direct / None", "value" => "Direct / None"},
                %{"label" => "Bing", "value" => "Bing"},
                %{"label" => "10words", "value" => "10words"}
              ]
@@ -76,20 +95,20 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
 
     test "returns suggestions for channels", %{conn: conn, site: site} do
       populate_stats(site, [
-        build(:pageview, timestamp: ~N[2019-01-01 23:00:00], channel: "Organic Search"),
-        build(:pageview, timestamp: ~N[2019-01-01 23:00:00], channel: "Organic Search"),
+        build(:pageview, timestamp: ~N[2019-01-01 23:00:00], referrer_source: "Bing"),
+        build(:pageview, timestamp: ~N[2019-01-01 23:00:00], referrer_source: "Bing"),
         build(:pageview,
           timestamp: ~N[2019-01-01 23:00:00],
-          channel: "Video"
+          referrer_source: "Youtube"
         )
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/channel?period=month&date=2019-01-01")
+        get(conn, "/api/stats/#{site.domain}/suggestions/channel?period=month&date=2019-01-01&q=")
 
       assert json_response(conn, 200) == [
                %{"label" => "Organic Search", "value" => "Organic Search"},
-               %{"label" => "Video", "value" => "Video"}
+               %{"label" => "Organic Video", "value" => "Organic Video"}
              ]
     end
 
@@ -112,7 +131,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
     end
 
     test "returns suggestions for regions", %{conn: conn, user: user} do
-      {:ok, [site: site]} = create_new_site(%{user: user})
+      {:ok, [site: site]} = create_site(%{user: user})
 
       populate_stats(site, [
         build(:pageview, country_code: "EE", subdivision1_code: "EE-37"),
@@ -122,14 +141,14 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/region?q=Har"
+          "/api/stats/#{site.domain}/suggestions/region?period=day&q=Har"
         )
 
       assert json_response(conn, 200) == [%{"value" => "EE-37", "label" => "Harjumaa"}]
     end
 
     test "returns suggestions for cities", %{conn: conn, user: user} do
-      {:ok, [site: site]} = create_new_site(%{user: user})
+      {:ok, [site: site]} = create_site(%{user: user})
 
       populate_stats(site, [
         build(:pageview,
@@ -147,7 +166,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/city?q=Kär"
+          "/api/stats/#{site.domain}/suggestions/city?period=day&q=Kär"
         )
 
       assert json_response(conn, 200) == [%{"value" => 591_632, "label" => "Kärdla"}]
@@ -163,6 +182,26 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       assert json_response(conn, 200) == []
     end
 
+    test "returns 400 for nil query parameter", %{conn: conn, site: site} do
+      populate_stats(site, [
+        build(:pageview,
+          timestamp: ~N[2019-01-01 23:00:01],
+          pathname: "/",
+          country_code: "US"
+        )
+      ])
+
+      conn =
+        get(
+          conn,
+          "/api/stats/#{site.domain}/suggestions/country?period=month&date=2019-01-01"
+        )
+
+      assert json_response(conn, 400) == %{
+               "error" => "Search parameter 'q' is required"
+             }
+    end
+
     test "returns suggestions for screen sizes", %{conn: conn, site: site} do
       populate_stats(site, [
         build(:pageview,
@@ -173,7 +212,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/screen?period=month&date=2019-01-01")
+        get(conn, "/api/stats/#{site.domain}/suggestions/screen?period=month&date=2019-01-01&q=")
 
       assert json_response(conn, 200) == [%{"value" => "Desktop", "label" => "Desktop"}]
     end
@@ -188,13 +227,13 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/browser?period=month&date=2019-01-01")
+        get(conn, "/api/stats/#{site.domain}/suggestions/browser?period=month&date=2019-01-01&q=")
 
       assert json_response(conn, 200) == [%{"label" => "Chrome", "value" => "Chrome"}]
     end
 
     test "returns suggestions for browser versions", %{conn: conn, site: site} do
-      filters = Jason.encode!(%{browser: "Chrome"})
+      filters = Jason.encode!([[:is, "visit:browser", ["Chrome"]]])
 
       populate_stats(site, [
         build(:pageview,
@@ -207,7 +246,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/browser_version?period=month&date=2019-01-01&filters=#{filters}"
+          "/api/stats/#{site.domain}/suggestions/browser_version?period=month&date=2019-01-01&filters=#{filters}&q="
         )
 
       assert json_response(conn, 200) == [%{"value" => "78.0", "label" => "78.0"}]
@@ -218,13 +257,13 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:pageview, timestamp: ~N[2019-01-01 00:00:00], operating_system: "Mac")
       ])
 
-      conn = get(conn, "/api/stats/#{site.domain}/suggestions/os?period=month&date=2019-01-01")
+      conn = get(conn, "/api/stats/#{site.domain}/suggestions/os?period=month&date=2019-01-01&q=")
 
       assert json_response(conn, 200) == [%{"value" => "Mac", "label" => "Mac"}]
     end
 
     test "returns suggestions for OS versions", %{conn: conn, site: site} do
-      filters = Jason.encode!(%{os: "Mac"})
+      filters = Jason.encode!([[:is, "visit:os", ["Mac"]]])
 
       populate_stats(site, [
         build(:pageview,
@@ -237,14 +276,14 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/os_version?period=month&date=2019-01-01&filters=#{filters}"
+          "/api/stats/#{site.domain}/suggestions/os_version?period=month&date=2019-01-01&filters=#{filters}&q="
         )
 
       assert json_response(conn, 200) == [%{"label" => "10.15", "value" => "10.15"}]
     end
 
     test "returns suggestions for OS versions with search", %{conn: conn, site: site} do
-      filters = Jason.encode!(%{os: "Mac"})
+      filters = Jason.encode!([[:is, "visit:os", ["Mac"]]])
 
       conn =
         get(
@@ -256,7 +295,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
     end
 
     test "returns suggestions for hostnames", %{conn: conn1, user: user} do
-      {:ok, [site: site]} = create_new_site(%{user: user})
+      {:ok, [site: site]} = create_site(%{user: user})
 
       populate_stats(site, [
         build(:pageview,
@@ -274,7 +313,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn1,
-          "/api/stats/#{site.domain}/suggestions/hostname?q=alice"
+          "/api/stats/#{site.domain}/suggestions/hostname?period=day&q=alice"
         )
 
       assert json_response(conn, 200) == [
@@ -284,7 +323,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn1,
-          "/api/stats/#{site.domain}/suggestions/hostname?q=host"
+          "/api/stats/#{site.domain}/suggestions/hostname?period=day&q=host"
         )
 
       suggestions = json_response(conn, 200)
@@ -299,7 +338,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
     end
 
     test "returns suggestions for hostnames limited by shields", %{conn: conn1, user: user} do
-      {:ok, [site: site]} = create_new_site(%{user: user})
+      {:ok, [site: site]} = create_site(%{user: user})
       Plausible.Shields.add_hostname_rule(site, %{"hostname" => "*.example.com"})
       Plausible.Shields.add_hostname_rule(site, %{"hostname" => "erin.rogue.com"})
 
@@ -327,7 +366,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn1,
-          "/api/stats/#{site.domain}/suggestions/hostname?q=host"
+          "/api/stats/#{site.domain}/suggestions/hostname?period=day&q=host"
         )
 
       results = json_response(conn, 200)
@@ -343,7 +382,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn1,
-          "/api/stats/#{site.domain}/suggestions/hostname?q=dave"
+          "/api/stats/#{site.domain}/suggestions/hostname?period=day&q=dave"
         )
 
       assert json_response(conn, 200) == []
@@ -351,7 +390,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn =
         get(
           conn1,
-          "/api/stats/#{site.domain}/suggestions/hostname?q=rogue"
+          "/api/stats/#{site.domain}/suggestions/hostname?period=day&q=rogue"
         )
 
       assert json_response(conn, 200) == [
@@ -369,7 +408,10 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/referrer?period=month&date=2019-01-01")
+        get(
+          conn,
+          "/api/stats/#{site.domain}/suggestions/referrer?period=month&date=2019-01-01&q="
+        )
 
       assert json_response(conn, 200) == [
                %{"value" => "10words.com/page1", "label" => "10words.com/page1"}
@@ -378,7 +420,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
   end
 
   describe "suggestions for props" do
-    setup [:create_user, :log_in, :create_new_site]
+    setup [:create_user, :log_in, :create_site]
 
     test "returns suggestions for prop key ordered by count", %{conn: conn, site: site} do
       populate_stats(site, [
@@ -415,7 +457,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01")
+        get(conn, "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01&q=")
 
       assert json_response(conn, 200) == [
                %{"label" => "author", "value" => "author"},
@@ -495,12 +537,12 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         )
       ])
 
-      filters = Jason.encode!(%{props: %{author: "Uku"}})
+      filters = Jason.encode!([[:is, "event:props:author", ["Uku"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01&filters=#{filters}"
+          "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01&filters=#{filters}&q="
         )
 
       assert json_response(conn, 200) == [
@@ -534,7 +576,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01")
+        get(conn, "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01&q=")
 
       assert json_response(conn, 200) == [
                %{"label" => "author", "value" => "author"}
@@ -565,7 +607,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       ])
 
       conn =
-        get(conn, "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01")
+        get(conn, "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01&q=")
 
       suggestions = json_response(conn, 200)
       assert %{"label" => "author", "value" => "author"} in suggestions
@@ -596,7 +638,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         )
       ])
 
-      filters = Jason.encode!(%{props: %{author: "!(none)"}})
+      filters = Jason.encode!([[:is_not, "event:props:author", ["(none)"]]])
 
       conn =
         get(
@@ -634,7 +676,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         )
       ])
 
-      filters = Jason.encode!(%{props: %{author: "!(none)"}})
+      filters = Jason.encode!([[:is_not, "event:props:author", ["(none)"]]])
 
       conn =
         get(
@@ -670,7 +712,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         )
       ])
 
-      filters = Jason.encode!(%{props: %{author: "!(none)"}})
+      filters = Jason.encode!([[:is_not, "event:props:author", ["(none)"]]])
 
       conn =
         get(
@@ -707,7 +749,11 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:pageview, timestamp: ~N[2022-01-01 00:00:00])
       ])
 
-      filters = Jason.encode!(%{props: %{browser_language: "!(none)", author: "Uku Taht"}})
+      filters =
+        Jason.encode!([
+          [:is_not, "event:props:browser_language", ["(none)"]],
+          [:is, "event:props:author", ["Uku Taht"]]
+        ])
 
       conn =
         get(
@@ -740,7 +786,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         )
       ])
 
-      filters = Jason.encode!(%{props: %{author: "!(none)"}})
+      filters = Jason.encode!([[:is_not, "event:props:author", ["(none)"]]])
 
       conn =
         get(
@@ -794,12 +840,12 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_locations, country: "GB")
       ])
 
-      filters = Jason.encode!(%{source: "Bing"})
+      filters = Jason.encode!([[:is, "visit:source", ["Bing"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/country?filters=#{filters}&q=&with_imported=true"
+          "/api/stats/#{site.domain}/suggestions/country?period=day&filters=#{filters}&q=&with_imported=true"
         )
 
       assert json_response(conn, 200) == [%{"value" => "EE", "label" => "Estonia"}]
@@ -814,7 +860,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_locations, date: ~D[2019-01-01], country: "EE")
       ])
 
-      filters = Jason.encode!(%{country: "EE"})
+      filters = Jason.encode!([[:is, "visit:country", ["EE"]]])
 
       conn =
         get(
@@ -859,7 +905,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         conn =
           get(
             conn,
-            "/api/stats/#{site.domain}/suggestions/region?q=#{unquote(q)}&with_imported=true"
+            "/api/stats/#{site.domain}/suggestions/region?period=day&q=#{unquote(q)}&with_imported=true"
           )
 
         assert json_response(conn, 200) == [
@@ -887,7 +933,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn1 =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/region?q=&with_imported=true"
+          "/api/stats/#{site.domain}/suggestions/region?period=day&q=&with_imported=true"
         )
 
       assert json_response(conn1, 200) == [
@@ -898,7 +944,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       conn2 =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/region?q=H&with_imported=true"
+          "/api/stats/#{site.domain}/suggestions/region?period=day&q=H&with_imported=true"
         )
 
       assert json_response(conn2, 200) == [
@@ -922,12 +968,12 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_locations, country: "EE", region: "EE-37")
       ])
 
-      filters = Jason.encode!(%{source: "Bing"})
+      filters = Jason.encode!([[:is, "visit:source", ["Bing"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/region?filters=#{filters}&q=&with_imported=true"
+          "/api/stats/#{site.domain}/suggestions/region?period=day&filters=#{filters}&q=&with_imported=true"
         )
 
       assert json_response(conn, 200) == [%{"value" => "EE-39", "label" => "Hiiumaa"}]
@@ -942,7 +988,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_locations, date: ~D[2019-01-01], region: "EE-39")
       ])
 
-      filters = Jason.encode!(%{region: "EE-39"})
+      filters = Jason.encode!([[:is, "visit:region", ["EE-39"]]])
 
       conn =
         get(
@@ -999,7 +1045,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         conn =
           get(
             conn,
-            "/api/stats/#{site.domain}/suggestions/city?q=#{unquote(q)}&with_imported=true"
+            "/api/stats/#{site.domain}/suggestions/city?period=day&q=#{unquote(q)}&with_imported=true"
           )
 
         assert json_response(conn, 200) == [
@@ -1024,12 +1070,12 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_locations, country: "EE", region: "EE-37", city: 588_409)
       ])
 
-      filters = Jason.encode!(%{source: "Bing"})
+      filters = Jason.encode!([[:is, "visit:source", ["Bing"]]])
 
       conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/city?filters=#{filters}&q=&with_imported=true"
+          "/api/stats/#{site.domain}/suggestions/city?period=day&filters=#{filters}&q=&with_imported=true"
         )
 
       assert json_response(conn, 200) == [%{"value" => 591_632, "label" => "Kärdla"}]
@@ -1044,7 +1090,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_locations, date: ~D[2019-01-01], city: 591_632)
       ])
 
-      filters = Jason.encode!(%{city: "591632"})
+      filters = Jason.encode!([[:is, "visit:city", ["591632"]]])
 
       conn =
         get(
@@ -1099,12 +1145,12 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
       key_conn =
         get(
           conn,
-          "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01&with_imported=true"
+          "/api/stats/#{site.domain}/suggestions/prop_key?period=day&date=2022-01-01&with_imported=true&q="
         )
 
       assert json_response(key_conn, 200) == [%{"label" => "url", "value" => "url"}]
 
-      filters = Jason.encode!(%{props: %{url: "!(none)"}})
+      filters = Jason.encode!([[:is_not, "event:props:url", ["(none)"]]])
 
       value_conn =
         get(
@@ -1137,9 +1183,42 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
             "/api/stats/#{site.domain}/suggestions/source?period=month&date=2019-01-01&q=#{unquote(q)}&with_imported=true"
           )
 
+        if unquote(label) == "with filter" do
+          assert json_response(conn, 200) == [
+                   %{"value" => "Google", "label" => "Google"},
+                   %{"value" => "Bing", "label" => "Bing"}
+                 ]
+        else
+          assert json_response(conn, 200) == [
+                   %{"value" => "Direct / None", "label" => "Direct / None"},
+                   %{"value" => "Google", "label" => "Google"},
+                   %{"value" => "Bing", "label" => "Bing"}
+                 ]
+        end
+      end
+
+      test "merges channel suggestions from native and imported data #{label}", %{
+        conn: conn,
+        site: site,
+        site_import: site_import
+      } do
+        populate_stats(site, site_import.id, [
+          build(:pageview, timestamp: ~N[2019-01-01 23:00:01], referrer_source: "Bing"),
+          build(:pageview, timestamp: ~N[2019-01-01 23:30:01], referrer_source: "Bing"),
+          build(:pageview, timestamp: ~N[2019-01-01 23:40:01], referrer_source: "Bing"),
+          build(:pageview, timestamp: ~N[2019-01-01 23:00:01], referrer_source: "Google"),
+          build(:imported_sources, date: ~D[2019-01-01], channel: "Organic Social", pageviews: 3)
+        ])
+
+        conn =
+          get(
+            conn,
+            "/api/stats/#{site.domain}/suggestions/channel?period=month&date=2019-01-01&q=#{unquote(q)}&with_imported=true"
+          )
+
         assert json_response(conn, 200) == [
-                 %{"value" => "Google", "label" => "Google"},
-                 %{"value" => "Bing", "label" => "Bing"}
+                 %{"value" => "Organic Search", "label" => "Organic Search"},
+                 %{"value" => "Organic Social", "label" => "Organic Social"}
                ]
       end
     end
@@ -1324,7 +1403,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_operating_systems, date: ~D[2019-01-01], operating_system: "Windows")
       ])
 
-      filters = Jason.encode!(%{page: "/blog"})
+      filters = Jason.encode!([[:is, "event:page", ["/blog"]]])
 
       conn =
         get(
@@ -1350,7 +1429,7 @@ defmodule PlausibleWeb.Api.StatsController.SuggestionsTest do
         build(:imported_operating_systems, date: ~D[2019-01-01], operating_system: "Linux")
       ])
 
-      filters = Jason.encode!(%{os: "!Linux"})
+      filters = Jason.encode!([[:is_not, "visit:os", ["Linux"]]])
 
       conn =
         get(

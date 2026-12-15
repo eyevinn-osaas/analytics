@@ -8,17 +8,19 @@ defmodule PlausibleWeb.PluginsAPICase do
 
   using do
     quote do
-      # The default endpoint for testing
       @endpoint PlausibleWeb.Endpoint
 
-      # Import conveniences for testing with connections
       use Plausible.TestUtils
+      use Plausible.Teams.Test
+      use Plausible
+
       import Plug.Conn
       import Phoenix.ConnTest
       import PlausibleWeb.Plugins.API.Spec, only: [spec: 0]
       import Plausible.Factory
 
       import OpenApiSpex.TestAssertions
+      import Plausible.AssertMatches
 
       alias PlausibleWeb.Router.Helpers, as: Routes
       alias PlausibleWeb.Plugins.API.Schemas
@@ -34,16 +36,17 @@ defmodule PlausibleWeb.PluginsAPICase do
   end
 
   setup %{test: test} = tags do
-    import Plausible.Factory
     :ok = Ecto.Adapters.SQL.Sandbox.checkout(Plausible.Repo)
 
     unless tags[:async] do
       Ecto.Adapters.SQL.Sandbox.mode(Plausible.Repo, {:shared, self()})
     end
 
+    Plausible.Test.Support.Sandbox.allow_salts_process()
+
     conn = Phoenix.ConnTest.build_conn()
 
-    site = insert(:site)
+    site = Plausible.Teams.Test.new_site()
     {:ok, _token, raw_token} = Plausible.Plugins.API.Tokens.create(site, Atom.to_string(test))
 
     {:ok, conn: conn, site: site, token: raw_token}

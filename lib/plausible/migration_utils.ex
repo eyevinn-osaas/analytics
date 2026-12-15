@@ -3,6 +3,8 @@ defmodule Plausible.MigrationUtils do
   Base module for to use in Clickhouse migrations
   """
 
+  use Plausible
+
   alias Plausible.IngestRepo
 
   def on_cluster_statement(table) do
@@ -21,4 +23,27 @@ defmodule Plausible.MigrationUtils do
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
   end
+
+  def table_settings() do
+    IngestRepo.config()
+    |> Keyword.get(:table_settings)
+    |> Enum.reject(fn {_, v} -> is_nil(v) end)
+  end
+
+  def table_settings_expr(type \\ :prefix) do
+    expr = Enum.map_join(table_settings(), ", ", fn {k, v} -> "#{k} = #{encode(v)}" end)
+
+    case {table_settings(), type} do
+      {[], _} -> ""
+      {_, :prefix} -> "SETTINGS #{expr}"
+      {_, :suffix} -> ", #{expr}"
+    end
+  end
+
+  def enterprise_edition?(), do: ee?()
+
+  def community_edition?(), do: ce?()
+
+  defp encode(value) when is_number(value), do: value
+  defp encode(value) when is_binary(value), do: "'#{value}'"
 end

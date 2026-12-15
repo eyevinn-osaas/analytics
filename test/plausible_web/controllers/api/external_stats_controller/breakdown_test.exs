@@ -1,10 +1,11 @@
 defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
   use PlausibleWeb.ConnCase
+
   alias Plausible.Billing.Feature
 
   @user_id Enum.random(1000..9999)
 
-  setup [:create_user, :create_new_site, :create_api_key, :use_api_key]
+  setup [:create_user, :create_site, :create_api_key, :use_api_key]
 
   describe "feature access" do
     test "cannot break down by a custom prop without access to the props feature", %{
@@ -12,8 +13,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       user: user,
       site: site
     } do
-      ep = insert(:enterprise_plan, features: [Feature.StatsAPI], user_id: user.id)
-      insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
+      subscribe_to_enterprise_plan(user, features: [Feature.StatsAPI])
 
       conn =
         get(conn, "/api/v1/stats/breakdown", %{
@@ -30,8 +30,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       user: user,
       site: site
     } do
-      ep = insert(:enterprise_plan, features: [Feature.StatsAPI], user_id: user.id)
-      insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
+      subscribe_to_enterprise_plan(user, features: [Feature.StatsAPI])
 
       conn =
         get(conn, "/api/v1/stats/breakdown", %{
@@ -47,10 +46,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       user: user,
       site: site
     } do
-      ep =
-        insert(:enterprise_plan, features: [Feature.StatsAPI], user_id: user.id)
-
-      insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
+      subscribe_to_enterprise_plan(user, features: [Feature.StatsAPI])
 
       conn =
         get(conn, "/api/v1/stats/breakdown", %{
@@ -68,8 +64,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       user: user,
       site: site
     } do
-      ep = insert(:enterprise_plan, features: [Feature.StatsAPI], user_id: user.id)
-      insert(:subscription, user: user, paddle_plan_id: ep.paddle_plan_id)
+      subscribe_to_enterprise_plan(user, features: [Feature.StatsAPI])
 
       conn =
         get(conn, "/api/v1/stats/breakdown", %{
@@ -277,15 +272,14 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
   test "breakdown by visit:channel", %{conn: conn, site: site} do
     populate_stats(site, [
       build(:pageview,
-        channel: "Organic Search",
+        referrer_source: "Bing",
         timestamp: ~N[2021-01-01 00:00:00]
       ),
       build(:pageview,
-        channel: "Organic Search",
+        referrer_source: "Bing",
         timestamp: ~N[2021-01-01 00:25:00]
       ),
       build(:pageview,
-        channel: "",
         timestamp: ~N[2021-01-01 00:00:00]
       )
     ])
@@ -366,7 +360,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       insert(:site_import,
         site: site,
         start_date: ~D[2005-01-01],
-        end_date: Timex.today(),
+        end_date: Date.utc_today(),
         source: :universal_analytics
       )
 
@@ -559,7 +553,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       insert(:site_import,
         site: site,
         start_date: ~D[2005-01-01],
-        end_date: Timex.today(),
+        end_date: Date.utc_today(),
         source: :universal_analytics
       )
 
@@ -884,7 +878,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       insert(:site_import,
         site: site,
         start_date: ~D[2005-01-01],
-        end_date: Timex.today(),
+        end_date: Date.utc_today(),
         source: :universal_analytics
       )
 
@@ -1671,7 +1665,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       ])
 
       conn =
-        get(conn, "/api/v1/stats/breakdown", %{
+        get(conn, "/api/v1/stats/breakdown?period=day", %{
           "site_id" => site.domain,
           "metrics" => "visitors,pageviews",
           "property" => "event:goal"
@@ -2392,7 +2386,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       ])
 
       conn =
-        get(conn, "/api/v1/stats/breakdown", %{
+        get(conn, "/api/v1/stats/breakdown?period=day", %{
           "site_id" => site.domain,
           "filters" => "visit:browser != Chrome",
           "property" => "visit:browser"
@@ -2526,16 +2520,28 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
         insert(:site_import,
           site: site,
           start_date: ~D[2005-01-01],
-          end_date: Timex.today(),
+          end_date: Date.utc_today(),
           source: :universal_analytics
         )
 
       populate_stats(site, site_import.id, [
-        build(:imported_pages, page: "/A", time_on_page: 40, date: ~D[2021-01-01]),
-        build(:imported_pages, page: "/A", time_on_page: 110, date: ~D[2021-01-01]),
-        build(:imported_pages, page: "/B", time_on_page: 499, date: ~D[2021-01-01]),
+        build(:imported_pages, page: "/A", total_time_on_page: 40, date: ~D[2021-01-01]),
+        build(:imported_pages, page: "/A", total_time_on_page: 110, date: ~D[2021-01-01]),
+        build(:imported_pages, page: "/B", total_time_on_page: 499, date: ~D[2021-01-01]),
         build(:pageview, pathname: "/A", user_id: 4, timestamp: ~N[2021-01-01 00:00:00]),
-        build(:pageview, pathname: "/B", user_id: 4, timestamp: ~N[2021-01-01 00:01:00])
+        build(:engagement,
+          pathname: "/A",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:01:00],
+          engagement_time: 60_000
+        ),
+        build(:pageview, pathname: "/B", user_id: 4, timestamp: ~N[2021-01-01 00:01:00]),
+        build(:engagement,
+          pathname: "/B",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:01:10],
+          engagement_time: 5_000
+        )
       ])
 
       conn =
@@ -2553,12 +2559,12 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
                  %{
                    "page" => "/A",
                    "visitors" => 3,
-                   "time_on_page" => 70.0
+                   "time_on_page" => 70
                  },
                  %{
                    "page" => "/B",
                    "visitors" => 2,
-                   "time_on_page" => 499
+                   "time_on_page" => 252
                  }
                ]
              }
@@ -2570,8 +2576,26 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
         build(:pageview, pathname: "/A", timestamp: ~N[2021-01-01 00:00:00]),
         build(:pageview, pathname: "/B", timestamp: ~N[2021-01-01 00:00:00]),
         build(:pageview, pathname: "/A", user_id: 4, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          pathname: "/A",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:01:00],
+          engagement_time: 60_000
+        ),
         build(:pageview, pathname: "/B", user_id: 4, timestamp: ~N[2021-01-01 00:01:00]),
-        build(:pageview, pathname: "/C", user_id: 4, timestamp: ~N[2021-01-01 00:02:30])
+        build(:engagement,
+          pathname: "/B",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:02:30],
+          engagement_time: 90_000
+        ),
+        build(:pageview, pathname: "/C", user_id: 4, timestamp: ~N[2021-01-01 00:02:30]),
+        build(:engagement,
+          pathname: "/C",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:02:30],
+          engagement_time: 3_000
+        )
       ])
 
       conn =
@@ -2588,47 +2612,18 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
                  %{
                    "page" => "/A",
                    "visitors" => 3,
-                   "time_on_page" => 60.0
+                   "time_on_page" => 60
                  },
                  %{
                    "page" => "/B",
                    "visitors" => 2,
-                   "time_on_page" => 90.0
+                   "time_on_page" => 90
                  },
                  %{
                    "page" => "/C",
                    "visitors" => 1,
-                   "time_on_page" => nil
+                   "time_on_page" => 3
                  }
-               ]
-             }
-    end
-
-    test "pageleave events are ignored when querying time on page", %{conn: conn, site: site} do
-      populate_stats(site, [
-        build(:pageview, user_id: 1234, timestamp: ~N[2021-01-01 12:00:00], pathname: "/1"),
-        build(:pageview, user_id: 1234, timestamp: ~N[2021-01-01 12:00:05], pathname: "/2"),
-        build(:event,
-          name: "pageleave",
-          user_id: 1234,
-          timestamp: ~N[2021-01-01 12:01:00],
-          pathname: "/1"
-        )
-      ])
-
-      conn =
-        get(conn, "/api/v1/stats/breakdown", %{
-          "site_id" => site.domain,
-          "property" => "event:page",
-          "metrics" => "time_on_page",
-          "period" => "day",
-          "date" => "2021-01-01"
-        })
-
-      assert json_response(conn, 200) == %{
-               "results" => [
-                 %{"page" => "/1", "time_on_page" => 5},
-                 %{"page" => "/2", "time_on_page" => nil}
                ]
              }
     end
@@ -2642,8 +2637,26 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
         build(:pageview, pathname: "/A", timestamp: ~N[2021-01-01 00:00:00]),
         build(:pageview, pathname: "/B", timestamp: ~N[2021-01-01 00:00:00]),
         build(:pageview, pathname: "/A", user_id: 4, timestamp: ~N[2021-01-01 00:00:00]),
+        build(:engagement,
+          pathname: "/A",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:01:00],
+          engagement_time: 60_000
+        ),
         build(:pageview, pathname: "/B", user_id: 4, timestamp: ~N[2021-01-01 00:01:00]),
-        build(:pageview, pathname: "/C", user_id: 4, timestamp: ~N[2021-01-01 00:02:30])
+        build(:engagement,
+          pathname: "/B",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:02:30],
+          engagement_time: 90_000
+        ),
+        build(:pageview, pathname: "/C", user_id: 4, timestamp: ~N[2021-01-01 00:02:30]),
+        build(:engagement,
+          pathname: "/C",
+          user_id: 4,
+          timestamp: ~N[2021-01-01 00:02:30],
+          engagement_time: 3_000
+        )
       ])
 
       conn =
@@ -2659,15 +2672,15 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
                "results" => [
                  %{
                    "page" => "/A",
-                   "time_on_page" => 60.0
+                   "time_on_page" => 60
                  },
                  %{
                    "page" => "/B",
-                   "time_on_page" => 90.0
+                   "time_on_page" => 90
                  },
                  %{
                    "page" => "/C",
-                   "time_on_page" => nil
+                   "time_on_page" => 3
                  }
                ]
              }
@@ -2858,7 +2871,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
                    "page" => "/en/register",
                    "visitors" => 2,
                    "events" => 2,
-                   "conversion_rate" => 66.7
+                   "conversion_rate" => 66.67
                  },
                  %{
                    "page" => "/it/register",
@@ -2933,7 +2946,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
                    "device" => "Mobile",
                    "visitors" => 2,
                    "events" => 2,
-                   "conversion_rate" => 66.7
+                   "conversion_rate" => 66.67
                  },
                  %{
                    "device" => "Desktop",
@@ -3358,7 +3371,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       assert %{"source" => "Google", "events" => 1} = breakdown_and_first.("visit:source")
     end
 
-    for goal_name <- Plausible.Imported.goals_with_url() do
+    for goal_name <- Plausible.Goals.SystemGoals.goals_with_url() do
       test "returns url breakdown for #{goal_name} goal", %{conn: conn, site: site} do
         insert(:goal, event_name: unquote(goal_name), site: site)
         site_import = insert(:site_import, site: site)
@@ -3418,7 +3431,7 @@ defmodule PlausibleWeb.Api.ExternalStatsController.BreakdownTest do
       end
     end
 
-    for goal_name <- Plausible.Imported.goals_with_path() do
+    for goal_name <- Plausible.Goals.SystemGoals.goals_with_path() do
       test "returns path breakdown for #{goal_name} goal", %{conn: conn, site: site} do
         insert(:goal, event_name: unquote(goal_name), site: site)
         site_import = insert(:site_import, site: site)

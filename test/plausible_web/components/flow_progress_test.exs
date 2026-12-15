@@ -1,8 +1,7 @@
 defmodule PlausibleWeb.Components.FlowProgressTest do
   use Plausible.DataCase
 
-  import Plausible.LiveViewTest, only: [render_component: 2]
-  import Plausible.Test.Support.HTML
+  import Phoenix.LiveViewTest, only: [render_component: 2]
 
   alias PlausibleWeb.Components.FlowProgress
 

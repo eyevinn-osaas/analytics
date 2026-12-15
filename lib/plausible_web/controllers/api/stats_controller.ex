@@ -5,8 +5,7 @@ defmodule PlausibleWeb.Api.StatsController do
   use PlausibleWeb.Plugs.ErrorHandler
 
   alias Plausible.Stats
-  alias Plausible.Stats.{Query, Comparisons, Filters, Time, TableDecider}
-  alias Plausible.Stats.Filters.LegacyDashboardFilterParser
+  alias Plausible.Stats.{Query, Comparisons, Filters, Time, TableDecider, TimeOnPage}
   alias PlausibleWeb.Api.Helpers, as: H
 
   require Logger
@@ -15,6 +14,7 @@ defmodule PlausibleWeb.Api.StatsController do
   @not_set "(not set)"
 
   plug(:date_validation_plug)
+  plug(:validate_required_filters_plug when action not in [:current_visitors])
 
   @doc """
   Returns a time-series based on given parameters.
@@ -69,9 +69,6 @@ defmodule PlausibleWeb.Api.StatsController do
     * `includes_imported` - boolean indicating whether imported data
       was queried or not.
 
-    * `imports_exist` - boolean indicating whether there are any completed
-      imports for a given site or not.
-
     * `full_intervals` - map of dates indicating whether the interval has been
       cut off by the requested date range or not. For example, if looking at a
       month week-by-week, some weeks may be cut off by the month boundaries.
@@ -88,7 +85,6 @@ defmodule PlausibleWeb.Api.StatsController do
       "2021-11-01" => true,
       "2021-12-01" => false
     },
-    "imports_exist" => false,
     "interval" => "month",
     "labels" => ["2021-09-01", "2021-10-01", "2021-11-01", "2021-12-01"],
     "plot" => [0, 0, 0, 0],
@@ -106,6 +102,7 @@ defmodule PlausibleWeb.Api.StatsController do
          :ok <- validate_interval_granularity(site, params, dates),
          params <- realtime_period_to_30m(params),
          query = Query.from(site, params, debug_metadata(conn)),
+         query <- Query.set_include(query, :trim_relative_date_range, true),
          {:ok, metric} <- parse_and_validate_graph_metric(params, query) do
       {timeseries_result, comparison_result, _meta} = Stats.timeseries(site, query, [metric])
 
@@ -128,13 +125,7 @@ defmodule PlausibleWeb.Api.StatsController do
   end
 
   defp plot_timeseries(timeseries, metric) do
-    Enum.map(timeseries, fn row ->
-      case row[metric] do
-        nil -> 0
-        %{value: value} -> value
-        value -> value
-      end
-    end)
+    Enum.map(timeseries, & &1[metric])
   end
 
   defp label_timeseries(main_result, nil) do
@@ -158,7 +149,7 @@ defmodule PlausibleWeb.Api.StatsController do
          labels
        ) do
     date_range = Query.date_range(query)
-    build_intervals(labels, date_range, &Timex.beginning_of_week/1, &Timex.end_of_week/1)
+    build_intervals(labels, date_range, &Date.beginning_of_week/1, &Date.end_of_week/1)
   end
 
   defp build_full_intervals(
@@ -166,7 +157,7 @@ defmodule PlausibleWeb.Api.StatsController do
          labels
        ) do
     date_range = Query.date_range(query)
-    build_intervals(labels, date_range, &Timex.beginning_of_month/1, &Timex.end_of_month/1)
+    build_intervals(labels, date_range, &Date.beginning_of_month/1, &Date.end_of_month/1)
   end
 
   defp build_full_intervals(_query, _labels) do
@@ -196,54 +187,48 @@ defmodule PlausibleWeb.Api.StatsController do
 
     params = realtime_period_to_30m(params)
 
-    query = Query.from(site, params, debug_metadata(conn))
+    query =
+      site
+      |> Query.from(params, debug_metadata(conn))
+      |> Query.set_include(:imports_meta, true)
 
-    {top_stats, sample_percent} = fetch_top_stats(site, query)
+    %{
+      top_stats: top_stats,
+      meta: meta,
+      sample_percent: sample_percent,
+      graphable_metrics: graphable_metrics
+    } = fetch_top_stats(site, query)
+
     comparison_query = comparison_query(query)
 
     json(conn, %{
       top_stats: top_stats,
+      meta: meta,
+      graphable_metrics: graphable_metrics,
       interval: query.interval,
       sample_percent: sample_percent,
-      with_imported_switch: with_imported_switch_info(query, comparison_query),
-      includes_imported: includes_imported?(query, comparison_query),
-      imports_exist: site.complete_import_ids != [],
-      comparing_from: query.include.comparisons && Query.date_range(comparison_query).first,
-      comparing_to: query.include.comparisons && Query.date_range(comparison_query).last,
+      with_imported_switch: with_imported_switch_info(meta),
+      includes_imported: meta[:imports_included] == true,
+      comparing_from: query.include.compare && Query.date_range(comparison_query).first,
+      comparing_to: query.include.compare && Query.date_range(comparison_query).last,
       from: Query.date_range(query).first,
       to: Query.date_range(query).last
     })
   end
 
-  defp with_imported_switch_info(%Query{period: "30m"}, _) do
-    %{visible: false, togglable: false, tooltip_msg: nil}
-  end
+  defp with_imported_switch_info(%Jason.OrderedObject{} = meta) do
+    case {meta[:imports_included], meta[:imports_skip_reason]} do
+      {true, nil} ->
+        %{visible: true, togglable: true, tooltip_msg: "Click to exclude imported data"}
 
-  defp with_imported_switch_info(query, nil) do
-    with_imported_switch_info(query.skip_imported_reason)
-  end
-
-  defp with_imported_switch_info(query, comparison_query) do
-    case {query.skip_imported_reason, comparison_query.skip_imported_reason} do
-      {:out_of_range, nil} -> with_imported_switch_info(nil)
-      {:out_of_range, :not_requested} -> with_imported_switch_info(:not_requested)
-      {reason, _} -> with_imported_switch_info(reason)
-    end
-  end
-
-  defp with_imported_switch_info(skip_reason) do
-    case skip_reason do
-      reason when reason in [:no_imported_data, :out_of_range] ->
-        %{visible: false, togglable: false, tooltip_msg: nil}
-
-      :unsupported_query ->
-        %{visible: true, togglable: false, tooltip_msg: "Imported data cannot be included"}
-
-      :not_requested ->
+      {false, nil} ->
         %{visible: true, togglable: true, tooltip_msg: "Click to include imported data"}
 
-      nil ->
-        %{visible: true, togglable: true, tooltip_msg: "Click to exclude imported data"}
+      {false, :unsupported_query} ->
+        %{visible: true, togglable: false, tooltip_msg: "Imported data cannot be included"}
+
+      {false, reason} when reason in [:no_imported_data, :out_of_range] ->
+        %{visible: false, togglable: false, tooltip_msg: nil}
     end
   end
 
@@ -259,7 +244,7 @@ defmodule PlausibleWeb.Api.StatsController do
       "day" ->
         current_date =
           DateTime.now!(site.timezone)
-          |> Timex.to_date()
+          |> DateTime.to_date()
           |> Date.to_string()
 
         Enum.find_index(dates, &(&1 == current_date))
@@ -269,7 +254,7 @@ defmodule PlausibleWeb.Api.StatsController do
 
         current_date =
           DateTime.now!(site.timezone)
-          |> Timex.to_date()
+          |> DateTime.to_date()
           |> Time.date_or_weekstart(date_range)
           |> Date.to_string()
 
@@ -278,8 +263,8 @@ defmodule PlausibleWeb.Api.StatsController do
       "month" ->
         current_date =
           DateTime.now!(site.timezone)
-          |> Timex.to_date()
-          |> Timex.beginning_of_month()
+          |> DateTime.to_date()
+          |> Date.beginning_of_month()
           |> Date.to_string()
 
         Enum.find_index(dates, &(&1 == current_date))
@@ -294,13 +279,14 @@ defmodule PlausibleWeb.Api.StatsController do
   end
 
   defp fetch_top_stats(site, query) do
-    goal_filter? = Filters.filtering_on_dimension?(query, "event:goal")
+    goal_filter? =
+      toplevel_goal_filter?(query)
 
     cond do
-      query.period == "30m" && goal_filter? ->
+      query.input_date_range == :realtime_30m && goal_filter? ->
         fetch_goal_realtime_top_stats(site, query)
 
-      query.period == "30m" ->
+      query.input_date_range == :realtime_30m ->
         fetch_realtime_top_stats(site, query)
 
       goal_filter? ->
@@ -312,14 +298,17 @@ defmodule PlausibleWeb.Api.StatsController do
   end
 
   defp fetch_goal_realtime_top_stats(site, query) do
-    query = Query.set_include(query, :comparisons, nil)
+    query = Query.set_include(query, :compare, nil)
 
     %{
-      visitors: %{value: unique_conversions},
-      events: %{value: total_conversions}
+      results: %{
+        visitors: %{value: unique_conversions},
+        events: %{value: total_conversions}
+      },
+      meta: meta
     } = Stats.aggregate(site, query, [:visitors, :events])
 
-    stats = [
+    top_stats = [
       %{
         name: "Current visitors",
         graph_metric: :current_visitors,
@@ -337,18 +326,26 @@ defmodule PlausibleWeb.Api.StatsController do
       }
     ]
 
-    {stats, 100}
+    %{
+      top_stats: top_stats,
+      meta: meta,
+      graphable_metrics: [:visitors, :events],
+      sample_percent: 100
+    }
   end
 
   defp fetch_realtime_top_stats(site, query) do
-    query = Query.set_include(query, :comparisons, nil)
+    query = Query.set_include(query, :compare, nil)
 
     %{
-      visitors: %{value: visitors},
-      pageviews: %{value: pageviews}
+      results: %{
+        visitors: %{value: visitors},
+        pageviews: %{value: pageviews}
+      },
+      meta: meta
     } = Stats.aggregate(site, query, [:visitors, :pageviews])
 
-    stats = [
+    top_stats = [
       %{
         name: "Current visitors",
         graph_metric: :current_visitors,
@@ -366,63 +363,87 @@ defmodule PlausibleWeb.Api.StatsController do
       }
     ]
 
-    {stats, 100}
+    %{
+      top_stats: top_stats,
+      meta: meta,
+      sample_percent: 100,
+      graphable_metrics: [:visitors, :pageviews]
+    }
   end
 
   defp fetch_goal_top_stats(site, query) do
     metrics =
-      [:total_visitors, :visitors, :events, :conversion_rate] ++ @revenue_metrics
+      [:visitors, :events, :conversion_rate] ++ @revenue_metrics
 
-    results = Stats.aggregate(site, query, metrics)
+    %{results: results, meta: meta} = Stats.aggregate(site, query, metrics)
 
-    [
-      top_stats_entry(results, "Unique visitors", :total_visitors),
-      top_stats_entry(results, "Unique conversions", :visitors),
-      top_stats_entry(results, "Total conversions", :events),
-      on_ee do
-        top_stats_entry(results, "Average revenue", :average_revenue)
-      end,
-      on_ee do
-        top_stats_entry(results, "Total revenue", :total_revenue)
-      end,
-      top_stats_entry(results, "Conversion rate", :conversion_rate)
-    ]
-    |> Enum.reject(&is_nil/1)
-    |> then(&{&1, 100})
+    top_stats =
+      [
+        top_stats_entry(results, "Unique conversions", :visitors),
+        top_stats_entry(results, "Total conversions", :events),
+        on_ee do
+          top_stats_entry(results, "Average revenue", :average_revenue)
+        end,
+        on_ee do
+          top_stats_entry(results, "Total revenue", :total_revenue)
+        end,
+        top_stats_entry(results, "Conversion rate", :conversion_rate)
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    %{top_stats: top_stats, meta: meta, graphable_metrics: metrics, sample_percent: 100}
   end
 
   defp fetch_other_top_stats(site, query) do
-    page_filter? = Filters.filtering_on_dimension?(query, "event:page")
+    page_filter? =
+      Filters.filtering_on_dimension?(query, "event:page", behavioral_filters: :ignore)
 
     metrics = [:visitors, :visits, :pageviews, :sample_percent]
 
     metrics =
       cond do
-        page_filter? && query.include_imported -> metrics
-        page_filter? -> metrics ++ [:bounce_rate, :time_on_page]
-        true -> metrics ++ [:views_per_visit, :bounce_rate, :visit_duration]
+        page_filter? && query.include_imported ->
+          metrics ++ [:scroll_depth]
+
+        page_filter? ->
+          metrics ++ [:bounce_rate, :scroll_depth, :time_on_page]
+
+        true ->
+          metrics ++ [:views_per_visit, :bounce_rate, :visit_duration]
       end
 
-    current_results = Stats.aggregate(site, query, metrics)
+    %{results: results, meta: meta} = Stats.aggregate(site, query, metrics)
 
-    stats =
+    top_stats =
       [
-        top_stats_entry(current_results, "Unique visitors", :visitors),
-        top_stats_entry(current_results, "Total visits", :visits),
-        top_stats_entry(current_results, "Total pageviews", :pageviews),
-        top_stats_entry(current_results, "Views per visit", :views_per_visit),
-        top_stats_entry(current_results, "Bounce rate", :bounce_rate),
-        top_stats_entry(current_results, "Visit duration", :visit_duration),
-        top_stats_entry(current_results, "Time on page", :time_on_page,
+        top_stats_entry(results, "Unique visitors", :visitors),
+        top_stats_entry(results, "Total visits", :visits),
+        top_stats_entry(results, "Total pageviews", :pageviews),
+        top_stats_entry(results, "Views per visit", :views_per_visit),
+        top_stats_entry(results, "Bounce rate", :bounce_rate),
+        top_stats_entry(results, "Visit duration", :visit_duration),
+        top_stats_entry(results, "Time on page", :time_on_page,
           formatter: fn
             nil -> 0
             value -> value
           end
-        )
+        ),
+        top_stats_entry(results, "Scroll depth", :scroll_depth)
       ]
       |> Enum.filter(& &1)
 
-    {stats, current_results[:sample_percent][:value]}
+    sample_percent = results[:sample_percent][:value]
+
+    %{
+      top_stats: top_stats,
+      meta: meta,
+      graphable_metrics:
+        if(TimeOnPage.new_time_on_page_visible?(site),
+          do: metrics,
+          else: metrics -- [:time_on_page]
+        ),
+      sample_percent: sample_percent
+    }
   end
 
   defp top_stats_entry(current_results, name, key, opts \\ []) do
@@ -455,16 +476,24 @@ defmodule PlausibleWeb.Api.StatsController do
     pagination = parse_pagination(params)
 
     extra_metrics =
-      if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
+      if params["detailed"],
+        do: [:percentage, :bounce_rate, :visit_duration],
+        else: [:percentage]
 
-    metrics = breakdown_metrics(query, extra_metrics)
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics,
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{source: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -475,7 +504,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -487,16 +516,24 @@ defmodule PlausibleWeb.Api.StatsController do
     pagination = parse_pagination(params)
 
     extra_metrics =
-      if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
+      if params["detailed"],
+        do: [:percentage, :bounce_rate, :visit_duration],
+        else: [:percentage]
 
-    metrics = breakdown_metrics(query, extra_metrics)
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics,
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{channel: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -507,16 +544,16 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
 
   on_ee do
     def funnel(conn, %{"id" => funnel_id} = params) do
-      site = Plausible.Repo.preload(conn.assigns.site, :owner)
+      site = Plausible.Repo.preload(conn.assigns.site, :team)
 
-      with :ok <- Plausible.Billing.Feature.Funnels.check_availability(site.owner),
+      with :ok <- Plausible.Billing.Feature.Funnels.check_availability(site.team),
            query <- Query.from(site, params, debug_metadata(conn)),
            :ok <- validate_funnel_query(query),
            {funnel_id, ""} <- Integer.parse(funnel_id),
@@ -551,13 +588,13 @@ defmodule PlausibleWeb.Api.StatsController do
 
     defp validate_funnel_query(query) do
       cond do
-        Filters.filtering_on_dimension?(query, "event:goal") ->
+        toplevel_goal_filter?(query) ->
           {:error, {:invalid_funnel_query, "goals"}}
 
         Filters.filtering_on_dimension?(query, "event:page") ->
           {:error, {:invalid_funnel_query, "pages"}}
 
-        query.period == "realtime" ->
+        query.input_date_range == :realtime ->
           {:error, {:invalid_funnel_query, "realtime period"}}
 
         true ->
@@ -571,14 +608,21 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:utm_medium")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:bounce_rate, :visit_duration])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage, :bounce_rate, :visit_duration],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{utm_medium: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -589,7 +633,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -599,14 +643,21 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:utm_campaign")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:bounce_rate, :visit_duration])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage, :bounce_rate, :visit_duration],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{utm_campaign: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -617,7 +668,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -627,14 +678,21 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:utm_content")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:bounce_rate, :visit_duration])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage, :bounce_rate, :visit_duration],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{utm_content: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -645,7 +703,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -655,14 +713,21 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:utm_term")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:bounce_rate, :visit_duration])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage, :bounce_rate, :visit_duration],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{utm_term: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -673,7 +738,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -683,14 +748,21 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:utm_source")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:bounce_rate, :visit_duration])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage, :bounce_rate, :visit_duration],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{utm_source: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -701,7 +773,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -711,14 +783,21 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:referrer")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:bounce_rate, :visit_duration])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage, :bounce_rate, :visit_duration],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     res =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{referrer: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         res
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -729,7 +808,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: res,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -741,7 +820,7 @@ defmodule PlausibleWeb.Api.StatsController do
 
     is_admin =
       if current_user = conn.assigns[:current_user] do
-        Plausible.Sites.has_admin_access?(current_user.id, site)
+        Plausible.Teams.Memberships.has_editor_access?(site, current_user)
       else
         false
       end
@@ -753,34 +832,33 @@ defmodule PlausibleWeb.Api.StatsController do
 
     search = params["search"] || ""
 
-    not_configured_error_payload =
-      %{
-        error: "The site is not connected to Google Search Keywords",
-        reason: :not_configured,
-        is_admin: is_admin
-      }
+    not_configured_error_payload = %{error_code: :not_configured, is_admin: is_admin}
 
-    unsupported_filters_error_payload = %{
-      error:
-        "Unable to fetch keyword data from Search Console because it does not support the current set of filters",
-      reason: :unsupported_filters
-    }
+    search_terms = google_api().fetch_stats(site, query, pagination, search)
+    period_too_recent? = DateTime.diff(query.now, query.utc_time_range.first, :hour) < 72
 
-    case google_api().fetch_stats(site, query, pagination, search) do
-      {:error, :google_property_not_configured} ->
+    case {search_terms, period_too_recent?} do
+      {{:error, :google_property_not_configured}, _} ->
         conn
         |> put_status(422)
         |> json(not_configured_error_payload)
 
-      {:error, :unsupported_filters} ->
+      {{:error, :unsupported_filters}, _} ->
         conn
         |> put_status(422)
-        |> json(unsupported_filters_error_payload)
+        |> json(%{error_code: :unsupported_filters})
 
-      {:ok, terms} ->
+      {{:ok, []}, _period_too_recent? = true} ->
+        # We consider this an error case because Google Search Console
+        # data is usually delayed 1-3 days.
+        conn
+        |> put_status(422)
+        |> json(%{error_code: :period_too_recent})
+
+      {{:ok, terms}, _} ->
         json(conn, %{results: terms})
 
-      {:error, error} ->
+      {{:error, error}, _} ->
         Logger.error("Plausible.Google.API.fetch_stats failed with error: `#{inspect(error)}`")
 
         conn
@@ -793,60 +871,77 @@ defmodule PlausibleWeb.Api.StatsController do
     site = conn.assigns[:site]
     params = Map.put(params, "property", "visit:referrer")
 
-    referrer_filter = LegacyDashboardFilterParser.filter_value("visit:source", referrer)
-
     query =
       Query.from(site, params, debug_metadata(conn))
-      |> Query.add_filter(referrer_filter)
+      |> Query.add_filter([:is, "visit:source", [referrer]])
 
     pagination = parse_pagination(params)
 
     extra_metrics =
-      if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
+      if params["detailed"],
+        do: [:percentage, :bounce_rate, :visit_duration],
+        else: [:percentage]
 
-    metrics = breakdown_metrics(query, extra_metrics)
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics,
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     referrers =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{referrer: :name})
 
     json(conn, %{
       results: referrers,
       meta: Stats.Breakdown.formatted_date_ranges(query),
-      skip_imported_reason: query.skip_imported_reason
+      skip_imported_reason: meta[:imports_skip_reason]
     })
   end
 
   def pages(conn, params) do
     site = conn.assigns[:site]
+
     params = Map.put(params, "property", "event:page")
     query = Query.from(site, params, debug_metadata(conn))
 
     extra_metrics =
-      if params["detailed"],
-        do: [:pageviews, :bounce_rate, :time_on_page],
-        else: []
+      if params["detailed"] do
+        [:percentage, :pageviews, :bounce_rate, :time_on_page, :scroll_depth]
+      else
+        [:percentage]
+      end
 
-    metrics = breakdown_metrics(query, extra_metrics)
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics,
+        include_revenue?: !!params["detailed"]
+      )
+
     pagination = parse_pagination(params)
 
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
+
     pages =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{page: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         pages
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
       else
-        pages |> to_csv([:name, :visitors, :pageviews, :bounce_rate, :time_on_page])
+        cols = [:name, :visitors, :pageviews, :bounce_rate, :time_on_page, :scroll_depth]
+        pages |> to_csv(cols)
       end
     else
       json(conn, %{
         results: pages,
-        meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        meta: Map.merge(meta, Stats.Breakdown.formatted_date_ranges(query)),
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -856,24 +951,32 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:entry_page")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:visits, :visit_duration])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage, :visits, :visit_duration, :bounce_rate],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     entry_pages =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{entry_page: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         to_csv(entry_pages, [:name, :visitors, :conversion_rate], [
           :name,
           :conversions,
           :conversion_rate
         ])
       else
-        to_csv(entry_pages, [:name, :visitors, :visits, :visit_duration], [
+        to_csv(entry_pages, [:name, :visitors, :visits, :bounce_rate, :visit_duration], [
           :name,
           :unique_entrances,
           :total_entrances,
+          :bounce_rate,
           :visit_duration
         ])
       end
@@ -881,7 +984,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: entry_pages,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -891,15 +994,28 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:exit_page")
     query = Query.from(site, params, debug_metadata(conn))
     {limit, page} = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:visits])
+
+    extra_metrics =
+      if TableDecider.sessions_join_events?(query) do
+        [:percentage, :visits]
+      else
+        [:percentage, :visits, :exit_rate]
+      end
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics,
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, {limit, page})
 
     exit_pages =
-      Stats.breakdown(site, query, metrics, {limit, page})
-      |> add_exit_rate(site, query, limit)
+      results
       |> transform_keys(%{exit_page: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         to_csv(exit_pages, [:name, :visitors, :conversion_rate], [
           :name,
           :conversions,
@@ -917,39 +1033,8 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: exit_pages,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
-    end
-  end
-
-  defp add_exit_rate(breakdown_results, site, query, limit) do
-    if TableDecider.sessions_join_events?(query) do
-      breakdown_results
-    else
-      pages = Enum.map(breakdown_results, & &1[:exit_page])
-
-      total_pageviews_query =
-        query
-        |> struct!(order_by: [])
-        |> Query.remove_top_level_filters(["visit:exit_page"])
-        |> Query.add_filter([:is, "event:page", pages])
-        |> Query.set(dimensions: ["event:page"])
-
-      total_pageviews =
-        Stats.breakdown(site, total_pageviews_query, [:pageviews], {limit, 1})
-
-      Enum.map(breakdown_results, fn result ->
-        exit_rate =
-          case Enum.find(total_pageviews, &(&1[:page] == result[:exit_page])) do
-            %{pageviews: pageviews} ->
-              Float.floor(result[:visits] / pageviews * 100)
-
-            nil ->
-              nil
-          end
-
-        Map.put(result, :exit_rate, exit_rate)
-      end)
     end
   end
 
@@ -958,10 +1043,17 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:country")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query, [:percentage])
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     countries =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{country: :code})
 
     if params["csv"] do
@@ -972,7 +1064,7 @@ defmodule PlausibleWeb.Api.StatsController do
           Map.put(country, :name, country_info.name)
         end)
 
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         countries
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -1004,7 +1096,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: countries,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -1014,10 +1106,17 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:region")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query)
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     regions =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{region: :code})
       |> Enum.map(fn region ->
         region_entry = Location.get_subdivision(region[:code])
@@ -1032,7 +1131,7 @@ defmodule PlausibleWeb.Api.StatsController do
       end)
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         regions
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -1043,7 +1142,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: regions,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -1053,10 +1152,17 @@ defmodule PlausibleWeb.Api.StatsController do
     params = Map.put(params, "property", "visit:city")
     query = Query.from(site, params, debug_metadata(conn))
     pagination = parse_pagination(params)
-    metrics = breakdown_metrics(query)
+
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     cities =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{city: :code})
       |> Enum.map(fn city ->
         city_info = Location.get_city(city[:code])
@@ -1076,7 +1182,7 @@ defmodule PlausibleWeb.Api.StatsController do
       end)
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         cities
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -1087,7 +1193,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: cities,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -1101,14 +1207,20 @@ defmodule PlausibleWeb.Api.StatsController do
     extra_metrics =
       if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
 
-    metrics = breakdown_metrics(query, extra_metrics ++ [:percentage])
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics ++ [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     browsers =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{browser: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         browsers
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -1119,7 +1231,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: browsers,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -1133,14 +1245,20 @@ defmodule PlausibleWeb.Api.StatsController do
     extra_metrics =
       if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
 
-    metrics = breakdown_metrics(query, extra_metrics ++ [:percentage])
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics ++ [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     results =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{browser_version: :version})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         results
         |> transform_keys(%{browser: :name, visitors: :conversions})
         |> to_csv([:name, :version, :conversions, :conversion_rate])
@@ -1160,7 +1278,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: results,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -1174,14 +1292,20 @@ defmodule PlausibleWeb.Api.StatsController do
     extra_metrics =
       if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
 
-    metrics = breakdown_metrics(query, extra_metrics ++ [:percentage])
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics ++ [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     systems =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{os: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         systems
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -1192,7 +1316,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: systems,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -1206,14 +1330,20 @@ defmodule PlausibleWeb.Api.StatsController do
     extra_metrics =
       if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
 
-    metrics = breakdown_metrics(query, extra_metrics ++ [:percentage])
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics ++ [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     results =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{os_version: :version})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         results
         |> transform_keys(%{os: :name, visitors: :conversions})
         |> to_csv([:name, :version, :conversions, :conversion_rate])
@@ -1233,7 +1363,7 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: results,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
@@ -1247,14 +1377,20 @@ defmodule PlausibleWeb.Api.StatsController do
     extra_metrics =
       if params["detailed"], do: [:bounce_rate, :visit_duration], else: []
 
-    metrics = breakdown_metrics(query, extra_metrics ++ [:percentage])
+    metrics =
+      breakdown_metrics(query,
+        extra_metrics: extra_metrics ++ [:percentage],
+        include_revenue?: !!params["detailed"]
+      )
+
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
 
     sizes =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{device: :name})
 
     if params["csv"] do
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         sizes
         |> transform_keys(%{visitors: :conversions})
         |> to_csv([:name, :conversions, :conversion_rate])
@@ -1265,14 +1401,18 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: sizes,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
 
   def conversions(conn, params) do
     pagination = parse_pagination(params)
-    site = Plausible.Repo.preload(conn.assigns.site, :goals)
+
+    site =
+      Plausible.Repo.preload(conn.assigns.site,
+        goals: Plausible.Goals.for_site_query()
+      )
 
     params =
       params
@@ -1283,9 +1423,10 @@ defmodule PlausibleWeb.Api.StatsController do
 
     metrics = [:visitors, :events, :conversion_rate] ++ @revenue_metrics
 
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
+
     conversions =
-      site
-      |> Stats.breakdown(query, metrics, pagination)
+      results
       |> transform_keys(%{goal: :name})
 
     if params["csv"] do
@@ -1298,16 +1439,16 @@ defmodule PlausibleWeb.Api.StatsController do
       json(conn, %{
         results: conversions,
         meta: Stats.Breakdown.formatted_date_ranges(query),
-        skip_imported_reason: query.skip_imported_reason
+        skip_imported_reason: meta[:imports_skip_reason]
       })
     end
   end
 
   def custom_prop_values(conn, params) do
-    site = Plausible.Repo.preload(conn.assigns.site, :owner)
+    site = Plausible.Repo.preload(conn.assigns.site, :team)
     prop_key = Map.fetch!(params, "prop_key")
 
-    case Plausible.Props.ensure_prop_key_accessible(prop_key, site.owner) do
+    case Plausible.Props.ensure_prop_key_accessible(prop_key, site.team) do
       :ok ->
         json(conn, breakdown_custom_prop_values(conn, site, params))
 
@@ -1344,7 +1485,7 @@ defmodule PlausibleWeb.Api.StatsController do
         |> Enum.concat()
 
       percent_or_cr =
-        if Filters.filtering_on_dimension?(query, "event:goal"),
+        if toplevel_goal_filter?(query),
           do: :conversion_rate,
           else: :percentage
 
@@ -1361,20 +1502,22 @@ defmodule PlausibleWeb.Api.StatsController do
     query = Query.from(site, params, debug_metadata(conn))
 
     metrics =
-      if Filters.filtering_on_dimension?(query, "event:goal") do
+      if toplevel_goal_filter?(query) do
         [:visitors, :events, :conversion_rate] ++ @revenue_metrics
       else
         [:visitors, :events, :percentage] ++ @revenue_metrics
       end
 
+    %{results: results, meta: meta} = Stats.breakdown(site, query, metrics, pagination)
+
     props =
-      Stats.breakdown(site, query, metrics, pagination)
+      results
       |> transform_keys(%{prop_key => :name})
 
     %{
       results: props,
       meta: Stats.Breakdown.formatted_date_ranges(query),
-      skip_imported_reason: query.skip_imported_reason
+      skip_imported_reason: meta[:imports_skip_reason]
     }
   end
 
@@ -1387,13 +1530,20 @@ defmodule PlausibleWeb.Api.StatsController do
 
   def filter_suggestions(conn, params) do
     site = conn.assigns[:site]
+    search_query = params["q"]
 
-    query = Query.from(site, params, debug_metadata(conn))
+    if is_nil(search_query) do
+      conn
+      |> put_status(:bad_request)
+      |> json(%{"error" => "Search parameter 'q' is required"})
+    else
+      query = Query.from(site, params, debug_metadata(conn))
 
-    json(
-      conn,
-      Stats.filter_suggestions(site, query, params["filter_name"], params["q"])
-    )
+      json(
+        conn,
+        Stats.filter_suggestions(site, query, params["filter_name"], search_query)
+      )
+    end
   end
 
   def custom_prop_value_filter_suggestions(conn, %{"prop_key" => prop_key} = params) do
@@ -1466,6 +1616,43 @@ defmodule PlausibleWeb.Api.StatsController do
     end
   end
 
+  defp validate_required_filters_plug(
+         %Plug.Conn{assigns: %{shared_link: %Plausible.Site.SharedLink{segment_id: segment_id}}} =
+           conn,
+         _opts
+       )
+       when is_integer(segment_id) do
+    case ensure_expected_segment_filter_present(conn.params, segment_id) do
+      :ok ->
+        conn
+
+      :error ->
+        bad_request(
+          conn,
+          "The first filter must be for the segment with id #{segment_id}"
+        )
+    end
+  end
+
+  defp validate_required_filters_plug(conn, _opts), do: conn
+
+  defp ensure_expected_segment_filter_present(
+         %{"filters" => filters} = _params,
+         expected_segment_id
+       ) do
+    case JSON.decode!(filters) do
+      [["is", "segment", [segment_id]] | _other_filters] when segment_id == expected_segment_id ->
+        :ok
+
+      _ ->
+        :error
+    end
+  end
+
+  defp ensure_expected_segment_filter_present(_params, _expected_segment_id) do
+    :error
+  end
+
   defp parse_date_params(params) do
     params
     |> Map.take(["from", "to", "date"])
@@ -1532,11 +1719,22 @@ defmodule PlausibleWeb.Api.StatsController do
       end
 
     requires_goal_filter? = metric in [:conversion_rate, :events]
+    has_goal_filter? = toplevel_goal_filter?(query)
 
-    if requires_goal_filter? and !Filters.filtering_on_dimension?(query, "event:goal") do
-      {:error, "Metric `#{metric}` can only be queried with a goal filter"}
-    else
-      {:ok, metric}
+    requires_page_filter? = metric == :scroll_depth
+
+    has_page_filter? =
+      Filters.filtering_on_dimension?(query, "event:page", behavioral_filters: :ignore)
+
+    cond do
+      requires_goal_filter? and not has_goal_filter? ->
+        {:error, "Metric `#{metric}` can only be queried with a goal filter"}
+
+      requires_page_filter? and not has_page_filter? ->
+        {:error, "Metric `#{metric}` can only be queried with a page filter"}
+
+      true ->
+        {:ok, metric}
     end
   end
 
@@ -1550,22 +1748,23 @@ defmodule PlausibleWeb.Api.StatsController do
   end
 
   def comparison_query(query) do
-    if query.include.comparisons do
-      Comparisons.get_comparison_query(query, query.include.comparisons)
+    if query.include.compare do
+      Comparisons.get_comparison_query(query)
     end
   end
 
-  defp includes_imported?(source_query, comparison_query) do
-    cond do
-      source_query.include_imported -> true
-      comparison_query && comparison_query.include_imported -> true
-      true -> false
-    end
-  end
+  defp breakdown_metrics(query, opts) do
+    extra_metrics = Keyword.get(opts, :extra_metrics, [])
+    include_revenue? = Keyword.get(opts, :include_revenue?, false)
 
-  defp breakdown_metrics(query, extra_metrics \\ []) do
-    if Filters.filtering_on_dimension?(query, "event:goal") do
-      [:visitors, :conversion_rate, :total_visitors]
+    if toplevel_goal_filter?(query) do
+      metrics = [:visitors, :conversion_rate, :total_visitors]
+
+      if ee?() and include_revenue? do
+        metrics ++ [:average_revenue, :total_revenue]
+      else
+        metrics
+      end
     else
       [:visitors] ++ extra_metrics
     end
@@ -1588,4 +1787,11 @@ defmodule PlausibleWeb.Api.StatsController do
   end
 
   defp realtime_period_to_30m(params), do: params
+
+  defp toplevel_goal_filter?(query) do
+    Filters.filtering_on_dimension?(query, "event:goal",
+      max_depth: 0,
+      behavioral_filters: :ignore
+    )
+  end
 end

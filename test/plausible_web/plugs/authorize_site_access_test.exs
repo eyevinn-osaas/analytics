@@ -14,10 +14,10 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
         [],
         :all_roles,
         {:all_roles, nil},
-        {[:public, :viewer, :admin, :super_admin, :owner], nil}
+        {[:public, :viewer, :admin, :editor, :super_admin, :owner, :billing], nil}
       ] do
     test "init resolves to expected options with argument #{inspect(init_argument)}" do
-      assert {[:public, :viewer, :admin, :super_admin, :owner], nil} ==
+      assert {[:public, :viewer, :admin, :editor, :super_admin, :owner, :billing], nil} ==
                AuthorizeSiteAccess.init(unquote(init_argument))
     end
   end
@@ -43,10 +43,23 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
     assert html_response(conn, 404)
   end
 
+  test "returns 404 on hacky :domain input", %{conn: conn} do
+    opts = AuthorizeSiteAccess.init(:all_roles)
+
+    conn =
+      conn
+      |> bypass_through(PlausibleWeb.Router)
+      |> get("/plug-tests/%c0%ae/with-domain")
+      |> AuthorizeSiteAccess.call(opts)
+
+    assert conn.halted
+    assert html_response(conn, 404)
+  end
+
   test "rejects user completely unrelated to the site", %{conn: conn} do
     opts = AuthorizeSiteAccess.init(:all_roles)
 
-    site = insert(:site, members: [build(:user)])
+    site = new_site()
 
     conn =
       conn
@@ -98,7 +111,7 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
     conn: conn,
     site: site
   } do
-    other_site = insert(:site, members: [build(:user)])
+    other_site = new_site()
 
     opts = AuthorizeSiteAccess.init([:admin, :owner])
 
@@ -116,7 +129,8 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
   end
 
   test "returns 404 with custom error message for failed API routes", %{conn: conn, user: user} do
-    site = insert(:site, memberships: [build(:site_membership, user: user, role: :viewer)])
+    site = new_site()
+    add_guest(site, user: user, role: :viewer)
 
     opts = AuthorizeSiteAccess.init([:admin, :owner, :super_admin])
 
@@ -133,11 +147,30 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
            }
   end
 
+  on_ee do
+    test "returns 404 for consolidated views by default", %{conn: conn, user: user} do
+      {:ok, team} = Plausible.Teams.get_or_create(user)
+      new_site(team: team)
+      consolidated_view = new_consolidated_view(team)
+
+      opts = AuthorizeSiteAccess.init([:super_admin, :admin, :owner])
+
+      conn =
+        conn
+        |> bypass_through(PlausibleWeb.Router)
+        |> get("/plug-tests/#{consolidated_view.domain}/with-domain")
+        |> AuthorizeSiteAccess.call(opts)
+
+      assert conn.halted
+      assert conn.status == 404
+    end
+  end
+
   test "rejects unrelated shared link slug even if user is permitted for site", %{
     conn: conn,
     site: site
   } do
-    shared_link_other_site = insert(:shared_link, site: build(:site))
+    shared_link_other_site = insert(:shared_link, site: new_site())
 
     params = %{"shared_link" => %{"name" => "some name"}}
 
@@ -160,7 +193,7 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
          site: site
        } do
     shared_link = insert(:shared_link, site: site)
-    other_site = insert(:site, members: [user])
+    other_site = new_site(owner: user)
 
     opts = AuthorizeSiteAccess.init([:super_admin, :admin, :owner])
 
@@ -200,8 +233,8 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
   end
 
   test "rejects user on mismatched membership role", %{conn: conn, user: user} do
-    site =
-      insert(:site, memberships: [build(:site_membership, user: user, role: :admin)])
+    site = new_site()
+    add_guest(site, user: user, role: :editor)
 
     opts = AuthorizeSiteAccess.init([:owner])
 
@@ -215,10 +248,26 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
     assert html_response(conn, 404)
   end
 
-  for role <- [:viewer, :admin, :owner] do
-    test "allows user based on their #{role} membership", %{conn: conn, user: user} do
-      site =
-        insert(:site, memberships: [build(:site_membership, user: user, role: unquote(role))])
+  test "allows user based on ownership", %{conn: conn, user: user} do
+    site = new_site(owner: user)
+
+    opts = AuthorizeSiteAccess.init([:owner])
+
+    conn =
+      conn
+      |> bypass_through(PlausibleWeb.Router)
+      |> get("/plug-tests/#{site.domain}/with-domain")
+      |> AuthorizeSiteAccess.call(opts)
+
+    refute conn.halted
+    assert conn.assigns.site.id == site.id
+    assert conn.assigns.site_role == :owner
+  end
+
+  for role <- [:viewer, :editor] do
+    test "allows user based on their #{role} guest membership", %{conn: conn, user: user} do
+      site = new_site()
+      add_guest(site, user: user, role: unquote(role))
 
       opts = AuthorizeSiteAccess.init([unquote(role)])
 
@@ -228,15 +277,42 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
         |> get("/plug-tests/#{site.domain}/with-domain")
         |> AuthorizeSiteAccess.call(opts)
 
+      # Does not set current team for guest membership
+      refute get_session(conn, "current_team_id") == site.team.identifier
+      refute conn.assigns.current_team.id == site.team.id
+
       refute conn.halted
       assert conn.assigns.site.id == site.id
-      assert conn.assigns.current_user_role == unquote(role)
+      assert conn.assigns.site_role == unquote(role)
+    end
+  end
+
+  for role <- [:viewer, :editor, :admin, :billing] do
+    test "allows user based on their #{role} team membership", %{conn: conn, user: user} do
+      site = new_site()
+      add_member(site.team, user: user, role: unquote(role))
+
+      opts = AuthorizeSiteAccess.init([unquote(role)])
+
+      conn =
+        conn
+        |> bypass_through(PlausibleWeb.Router)
+        |> get("/plug-tests/#{site.domain}/with-domain")
+        |> AuthorizeSiteAccess.call(opts)
+
+      # Sets current team for team membership
+      assert get_session(conn, "current_team_id") == site.team.identifier
+      assert conn.assigns.current_team.id == site.team.id
+
+      refute conn.halted
+      assert conn.assigns.site.id == site.id
+      assert conn.assigns.site_role == unquote(role)
     end
   end
 
   @tag :ee_only
   test "allows user based on their superadmin status", %{conn: conn, user: user} do
-    site = insert(:site, members: [build(:user)])
+    site = new_site()
 
     patch_env(:super_admin_user_ids, [user.id])
 
@@ -250,11 +326,11 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
 
     refute conn.halted
     assert conn.assigns.site.id == site.id
-    assert conn.assigns.current_user_role == :super_admin
+    assert conn.assigns.site_role == :super_admin
   end
 
   test "allows user based on website visibility (authenticated user)", %{conn: conn} do
-    site = insert(:site, members: [build(:user)], public: true)
+    site = new_site(public: true)
 
     opts = AuthorizeSiteAccess.init([:public])
 
@@ -269,7 +345,7 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
   end
 
   test "allows user based on website visibility (anonymous request)" do
-    site = insert(:site, members: [build(:user)], public: true)
+    site = new_site(public: true)
 
     opts = AuthorizeSiteAccess.init([:public])
 
@@ -284,7 +360,7 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
   end
 
   test "allows user based on shared link auth (authenticated user)", %{conn: conn} do
-    site = insert(:site, members: [build(:user)])
+    site = new_site()
     shared_link = insert(:shared_link, site: site)
 
     opts = AuthorizeSiteAccess.init([:public])
@@ -300,7 +376,7 @@ defmodule PlausibleWeb.Plugs.AuthorizeSiteAccessTest do
   end
 
   test "allows user based on shared link auth (anonymous request)" do
-    site = insert(:site, members: [build(:user)])
+    site = new_site()
     shared_link = insert(:shared_link, site: site)
 
     opts = AuthorizeSiteAccess.init([:public])

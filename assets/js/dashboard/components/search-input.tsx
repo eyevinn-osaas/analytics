@@ -1,18 +1,26 @@
-/** @format */
-
-import React, { ChangeEventHandler, useCallback, useState, useRef } from 'react'
+import React, {
+  ChangeEventHandler,
+  useCallback,
+  useState,
+  RefObject
+} from 'react'
 import { isModifierPressed, Keybind } from '../keybinding'
 import { useDebounce } from '../custom-hooks'
 import classNames from 'classnames'
 
 export const SearchInput = ({
+  searchRef,
   onSearch,
-  className
+  className,
+  placeholderFocused = 'Search',
+  placeholderUnfocused = 'Press / to search'
 }: {
-  className?: string
+  searchRef: RefObject<HTMLInputElement>
   onSearch: (value: string) => void
+  className?: string
+  placeholderFocused?: string
+  placeholderUnfocused?: string
 }) => {
-  const searchBoxRef = useRef<HTMLInputElement>(null)
   const [isFocused, setIsFocused] = useState(false)
 
   const onSearchInputChange: ChangeEventHandler<HTMLInputElement> = useCallback(
@@ -23,24 +31,16 @@ export const SearchInput = ({
   )
   const debouncedOnSearchInputChange = useDebounce(onSearchInputChange)
 
-  const blurSearchBox = useCallback(
-    (event: KeyboardEvent) => {
-      if (isFocused) {
-        searchBoxRef.current?.blur()
-        event.stopPropagation()
-      }
-    },
-    [isFocused]
-  )
+  const blurSearchBox = useCallback(() => {
+    searchRef.current?.blur()
+  }, [searchRef])
 
   const focusSearchBox = useCallback(
     (event: KeyboardEvent) => {
-      if (!isFocused) {
-        searchBoxRef.current?.focus()
-        event.stopPropagation()
-      }
+      searchRef.current?.focus()
+      event.stopPropagation()
     },
-    [isFocused]
+    [searchRef]
   )
 
   return (
@@ -49,22 +49,24 @@ export const SearchInput = ({
         keyboardKey="Escape"
         type="keyup"
         handler={blurSearchBox}
-        shouldIgnoreWhen={[isModifierPressed]}
+        shouldIgnoreWhen={[isModifierPressed, () => !isFocused]}
+        targetRef={searchRef}
       />
       <Keybind
         keyboardKey="/"
         type="keyup"
         handler={focusSearchBox}
-        shouldIgnoreWhen={[isModifierPressed]}
+        shouldIgnoreWhen={[isModifierPressed, () => isFocused]}
+        targetRef="document"
       />
       <input
         onBlur={() => setIsFocused(false)}
         onFocus={() => setIsFocused(true)}
-        ref={searchBoxRef}
+        ref={searchRef}
         type="text"
-        placeholder={isFocused ? 'Search' : 'Press / to search'}
+        placeholder={isFocused ? placeholderFocused : placeholderUnfocused}
         className={classNames(
-          'shadow-sm dark:bg-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500 block sm:text-sm border-gray-300 dark:border-gray-500 rounded-md dark:bg-gray-800 w-48',
+          'text-sm dark:text-gray-100 block border-gray-300 dark:border-gray-750 rounded-md dark:bg-gray-750 max-w-64 w-full dark:placeholder:text-gray-400 focus:outline-none focus:ring-3 focus:ring-indigo-500/20 dark:focus:ring-indigo-500/25 focus:border-indigo-500',
           className
         )}
         onChange={debouncedOnSearchInputChange}

@@ -15,10 +15,6 @@
       "uniqueItems": true,
       "description": "List of metrics to query"
     },
-    "date": {
-      "type": "string",
-      "$comment": "only :internal"
-    },
     "date_range": {
       "oneOf": [
         { "$ref": "#/definitions/date_range_shorthand" },
@@ -63,54 +59,10 @@
           "default": false,
           "description": "If set, returns the total number of result rows rows before pagination under `meta.total_rows`"
         },
-        "comparisons": {
-          "$comment": "only :internal",
-          "type": "object",
-          "oneOf": [
-            {
-              "properties": {
-                "mode": {
-                  "type": "string",
-                  "enum": ["previous_period", "year_over_year"]
-                },
-                "match_day_of_week": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "If set and using time:day dimensions, day-of-week of comparison query is matched"
-                }
-              },
-              "required": ["mode"],
-              "additionalProperties": false
-            },
-            {
-              "properties": {
-                "mode": {
-                  "const": "custom"
-                },
-                "match_day_of_week": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "If set and using time:day dimensions, day-of-week of comparison query is matched"
-                },
-                "date_range": {
-                  "type": "array",
-                  "additionalItems": false,
-                  "minItems": 2,
-                  "maxItems": 2,
-                  "items": {
-                      "type": "string",
-                      "format": "date"
-                  },
-                  "description": "If custom period. A list of two ISO8601 dates or timestamps to compare against.",
-                  "examples": [
-                    ["2024-01-01", "2024-01-31"]
-                  ]
-                }
-              },
-              "required": ["mode", "date_range"],
-              "additionalProperties": false
-            }
-          ]
+        "trim_relative_date_range": {
+          "type": "boolean",
+          "default": false,
+          "description": "If set and using `day`, `month` or `year` date_ranges, the query will be trimmed to the current date"
         }
       }
     },
@@ -173,15 +125,7 @@
       ]
     },
     "date_range_shorthand": {
-      "oneOf": [
-        {
-          "const": "30m",
-          "$comment": "only :internal"
-        },
-        {
-          "const": "realtime",
-          "$comment": "only :internal"
-        },
+      "anyOf": [
         {
           "const": "all",
           "description": "Since the start of stats in Plausible"
@@ -195,8 +139,16 @@
           "description": "Last 7 days relative to today"
         },
         {
+          "const": "28d",
+          "description": "Last 28 days relative to today"
+        },
+        {
           "const": "30d",
           "description": "Last 30 days relative to today"
+        },
+        {
+          "const": "91d",
+          "description": "Last 91 days relative to today"
         },
         {
           "const": "month",
@@ -213,6 +165,28 @@
         {
           "const": "year",
           "description": "Since the start of this year"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\d+d$",
+          "description": "Last n days relative to today"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\d+mo$",
+          "description": "Last n months relative to this month"
+        }
+      ]
+    },
+    "comparison_mode": {
+      "oneOf": [
+        {
+          "const": "previous_period",
+          "description": "Comparison date range shortcut - shift back the original query date range by its length"
+        },
+        {
+          "const": "year_over_year",
+          "description": "Comparison date range shortcut - shift back the original query date range by a year"
         }
       ]
     },
@@ -260,15 +234,21 @@
         },
         {
           "const": "time_on_page",
-          "$comment": "only :internal"
+          "markdownDescription": "Average time spent on a given page in a visit in seconds. Requires: `event:page` filter or dimension."
         },
         {
           "const": "total_revenue",
-          "$comment": "only :internal"
+          "markdownDescription": "Total revenue",
+          "$comment": "only :ee"
         },
         {
           "const": "average_revenue",
-          "$comment": "only :internal"
+          "markdownDescription": "Average revenue",
+          "$comment": "only :ee"
+        },
+        {
+          "const": "scroll_depth",
+          "markdownDescription": "Average page scroll depth. Requires: `event:page` filter or `event:page` dimension"
         }
       ]
     },
@@ -315,8 +295,12 @@
       "markdownDescription": "Goal dimension"
     },
     "time_dimensions": {
-      "type": "string",
-      "enum": ["time", "time:month", "time:week", "time:day", "time:hour"]
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["time", "time:month", "time:week", "time:day", "time:hour"]
+        }
+      ]
     },
     "dimensions": {
       "oneOf": [
@@ -337,31 +321,23 @@
       "enum": ["matches_wildcard", "matches_wildcard_not"],
       "description": "filter operation"
     },
+    "filter_operation_regex": {
+      "type": "string",
+      "enum": ["matches", "matches_not"],
+      "description": "filter operation"
+    },
     "filter_operation_without_goals": {
       "type": "string",
-      "enum": ["is_not", "contains_not", "matches", "matches_not"],
+      "enum": ["is_not", "contains_not"],
       "description": "filter operation"
     },
-    "filter_operation_with_goals": {
-      "type": "string",
-      "enum": ["is", "contains"],
-      "description": "filter operation"
-    },
-    "filter_without_goals": {
+    "filter_with_pattern": {
       "type": "array",
       "additionalItems": false,
       "minItems": 3,
       "maxItems": 3,
       "items": [
-        {
-          "oneOf": [
-            { "$ref": "#/definitions/filter_operation_without_goals" },
-            {
-              "$ref": "#/definitions/filter_operation_wildcard",
-              "$comment": "only :internal"
-            }
-          ]
-        },
+        { "$ref": "#/definitions/filter_operation_regex" },
         {
           "oneOf": [
             { "$ref": "#/definitions/simple_filter_dimensions" },
@@ -371,14 +347,74 @@
         { "$ref": "#/definitions/clauses" }
       ]
     },
-    "filter_with_goals": {
+    "filter_without_goals": {
       "type": "array",
       "additionalItems": false,
       "minItems": 3,
-      "maxItems": 3,
+      "maxItems": 4,
+      "items": [
+        { "$ref": "#/definitions/filter_operation_without_goals" },
+        {
+          "oneOf": [
+            { "$ref": "#/definitions/simple_filter_dimensions" },
+            { "$ref": "#/definitions/custom_property_filter_dimensions" }
+          ]
+        },
+        { "$ref": "#/definitions/clauses" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_sensitive": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        }
+      ]
+    },
+    "filter_with_is": {
+      "type": "array",
+      "additionalItems": false,
+      "minItems": 3,
+      "maxItems": 4,
       "items": [
         {
-          "$ref": "#/definitions/filter_operation_with_goals"
+          "const": "is",
+          "description": "filter operation"
+        },
+        {
+          "oneOf": [
+            { "$ref": "#/definitions/goal_dimension" },
+            { "$ref": "#/definitions/simple_filter_dimensions" },
+            { "$ref": "#/definitions/custom_property_filter_dimensions" },
+            { "const": "segment" }
+          ]
+        },
+        {
+          "$ref": "#/definitions/clauses"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_sensitive": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        }
+      ]
+    },
+    "filter_with_contains": {
+      "type": "array",
+      "additionalItems": false,
+      "minItems": 3,
+      "maxItems": 4,
+      "items": [
+        {
+          "const": "contains",
+          "description": "filter operation"
         },
         {
           "oneOf": [
@@ -389,20 +425,33 @@
         },
         {
           "$ref": "#/definitions/clauses"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_sensitive": {
+              "type": "boolean",
+              "default": true
+            }
+          }
         }
       ]
     },
     "filter_entry": {
       "oneOf": [
         { "$ref": "#/definitions/filter_without_goals" },
-        { "$ref": "#/definitions/filter_with_goals" }
+        { "$ref": "#/definitions/filter_with_is" },
+        { "$ref": "#/definitions/filter_with_contains" },
+        { "$ref": "#/definitions/filter_with_pattern" }
       ]
     },
     "filter_tree": {
       "oneOf": [
         { "$ref": "#/definitions/filter_entry" },
         { "$ref": "#/definitions/filter_and_or" },
-        { "$ref": "#/definitions/filter_not" }
+        { "$ref": "#/definitions/filter_not" },
+        { "$ref": "#/definitions/filter_has_done" }
       ]
     },
     "filter_not": {
@@ -410,7 +459,13 @@
       "additionalItems": false,
       "minItems": 2,
       "maxItems": 2,
-      "items": [{ "const": "not" }, { "$ref": "#/definitions/filter_tree" }]
+      "items": [
+        {
+          "type": "string",
+          "enum": ["not"]
+        },
+        { "$ref": "#/definitions/filter_tree" }
+      ]
     },
     "filter_and_or": {
       "type": "array",
@@ -427,6 +482,19 @@
           "items": { "$ref": "#/definitions/filter_tree" },
           "minItems": 1
         }
+      ]
+    },
+    "filter_has_done": {
+      "type": "array",
+      "additionalItems": false,
+      "minItems": 2,
+      "maxItems": 2,
+      "items": [
+        {
+          "type": "string",
+          "enum": ["has_done", "has_not_done"]
+        },
+        { "$ref": "#/definitions/filter_tree" }
       ]
     },
     "order_by_entry": {

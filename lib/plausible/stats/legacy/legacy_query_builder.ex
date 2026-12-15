@@ -1,28 +1,39 @@
 defmodule Plausible.Stats.Legacy.QueryBuilder do
   @moduledoc """
-  Module used to parse URL search params to a valid Query, used to power the API for the dashboard.
+  Module used to parse URL search params to a valid Query, used to power the API for the dashboard
+  and v1 of our Stats API.
+
   @deprecated
   """
 
   use Plausible
 
-  alias Plausible.Stats.{Filters, Interval, Query, DateTimeRange, Metrics}
+  alias Plausible.Stats.{Filters, Interval, Query, ApiQueryParser, QueryBuilder, DateTimeRange}
 
   def from(site, params, debug_metadata, now \\ nil) do
-    now = now || DateTime.utc_now(:second)
+    now = now || Plausible.Stats.Query.Test.get_fixed_now()
 
     query =
       Query
-      |> struct!(now: now, debug_metadata: debug_metadata)
-      |> put_period(site, params)
+      |> struct!(
+        now: now,
+        debug_metadata: debug_metadata,
+        site_id: site.id,
+        site_native_stats_start_at: site.native_stats_start_at
+      )
+      |> put_input_date_range(site, params)
       |> put_timezone(site)
       |> put_dimensions(params)
       |> put_interval(params)
       |> put_parsed_filters(params)
-      |> put_preloaded_goals(site)
+      |> resolve_segments(site)
+      |> preload_goals_and_revenue(site)
+      |> put_consolidated_site_ids(site)
       |> put_order_by(params)
-      |> put_include_comparisons(site, params)
-      |> Query.put_imported_opts(site, params)
+      |> put_include(params)
+      |> QueryBuilder.put_comparison_utc_time_range()
+      |> Query.put_imported_opts(site)
+      |> QueryBuilder.set_time_on_page_data(site)
 
     on_ee do
       query = Plausible.Stats.Sampling.put_threshold(query, site, params)
@@ -31,24 +42,52 @@ defmodule Plausible.Stats.Legacy.QueryBuilder do
     query
   end
 
-  defp put_preloaded_goals(query, site) do
-    {preloaded_goals, revenue_currencies} =
-      Plausible.Stats.Filters.QueryParser.preload_needed_goals(
+  on_ee do
+    defp put_consolidated_site_ids(query, %Plausible.Site{} = site) do
+      if Plausible.Sites.consolidated?(site) do
+        site_ids = Plausible.ConsolidatedView.Cache.get(site.domain)
+        struct!(query, consolidated_site_ids: site_ids)
+      else
+        query
+      end
+    end
+  else
+    defp put_consolidated_site_ids(query, _site), do: query
+  end
+
+  defp resolve_segments(query, site) do
+    with {:ok, preloaded_segments} <-
+           Plausible.Segments.Filters.preload_needed_segments(site, query.filters),
+         {:ok, filters} <-
+           Plausible.Segments.Filters.resolve_segments(query.filters, preloaded_segments) do
+      struct!(query,
+        filters: filters
+      )
+    end
+  end
+
+  defp preload_goals_and_revenue(query, site) do
+    {preloaded_goals, revenue_warning, revenue_currencies} =
+      Plausible.Stats.QueryBuilder.preload_goals_and_revenue(
         site,
         query.metrics,
         query.filters,
         query.dimensions
       )
 
-    struct!(query, preloaded_goals: preloaded_goals, revenue_currencies: revenue_currencies)
+    struct!(query,
+      preloaded_goals: preloaded_goals,
+      revenue_warning: revenue_warning,
+      revenue_currencies: revenue_currencies
+    )
   end
 
-  defp put_period(%Query{now: now} = query, _site, %{"period" => period})
+  defp put_input_date_range(%Query{now: now} = query, _site, %{"period" => period})
        when period in ["realtime", "30m"] do
-    duration_minutes =
+    {duration_minutes, input_date_range_atom} =
       case period do
-        "realtime" -> 5
-        "30m" -> 30
+        "realtime" -> {5, :realtime}
+        "30m" -> {30, :realtime_30m}
       end
 
     first_datetime = DateTime.shift(now, minute: -duration_minutes)
@@ -57,118 +96,116 @@ defmodule Plausible.Stats.Legacy.QueryBuilder do
     datetime_range =
       DateTimeRange.new!(first_datetime, last_datetime) |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: period, utc_time_range: datetime_range)
+    struct!(query, input_date_range: input_date_range_atom, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "day"} = params) do
+  defp put_input_date_range(query, site, %{"period" => "day"} = params) do
     date = parse_single_date(query, params)
 
     datetime_range =
       DateTimeRange.new!(date, date, site.timezone) |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "day", utc_time_range: datetime_range)
+    struct!(query, input_date_range: :day, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "7d"} = params) do
-    end_date = parse_single_date(query, params)
-    start_date = end_date |> Date.shift(day: -6)
+  defp put_input_date_range(query, site, %{"period" => period} = params)
+       when period in ["7d", "28d", "30d", "91d"] do
+    {days, "d"} = Integer.parse(period)
+
+    end_date = parse_single_date(query, params) |> Date.shift(day: -1)
+    start_date = end_date |> Date.shift(day: 1 - days)
 
     datetime_range =
       DateTimeRange.new!(start_date, end_date, site.timezone)
       |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "7d", utc_time_range: datetime_range)
+    struct!(query, input_date_range: {:last_n_days, days}, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "30d"} = params) do
-    end_date = parse_single_date(query, params)
-    start_date = end_date |> Date.shift(day: -30)
-
-    datetime_range =
-      DateTimeRange.new!(start_date, end_date, site.timezone)
-      |> DateTimeRange.to_timezone("Etc/UTC")
-
-    struct!(query, period: "30d", utc_time_range: datetime_range)
-  end
-
-  defp put_period(query, site, %{"period" => "month"} = params) do
+  defp put_input_date_range(query, site, %{"period" => "month"} = params) do
     date = parse_single_date(query, params)
-    start_date = Timex.beginning_of_month(date)
-    end_date = Timex.end_of_month(date)
+    start_date = Date.beginning_of_month(date)
+    end_date = Date.end_of_month(date)
 
     datetime_range =
       DateTimeRange.new!(start_date, end_date, site.timezone)
       |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "month", utc_time_range: datetime_range)
+    struct!(query, input_date_range: :month, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "6mo"} = params) do
+  defp put_input_date_range(query, site, %{"period" => "6mo"} = params) do
     end_date =
       parse_single_date(query, params)
-      |> Timex.end_of_month()
+      |> Date.shift(month: -1)
+      |> Date.end_of_month()
 
     start_date =
       Date.shift(end_date, month: -5)
-      |> Timex.beginning_of_month()
+      |> Date.beginning_of_month()
 
     datetime_range =
       DateTimeRange.new!(start_date, end_date, site.timezone)
       |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "6mo", utc_time_range: datetime_range)
+    struct!(query, input_date_range: {:last_n_months, 6}, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "12mo"} = params) do
+  defp put_input_date_range(query, site, %{"period" => "12mo"} = params) do
     end_date =
       parse_single_date(query, params)
-      |> Timex.end_of_month()
+      |> Date.shift(month: -1)
+      |> Date.end_of_month()
 
     start_date =
       Date.shift(end_date, month: -11)
-      |> Timex.beginning_of_month()
+      |> Date.beginning_of_month()
 
     datetime_range =
       DateTimeRange.new!(start_date, end_date, site.timezone)
       |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "12mo", utc_time_range: datetime_range)
+    struct!(query, input_date_range: {:last_n_months, 12}, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "year"} = params) do
+  defp put_input_date_range(query, site, %{"period" => "year"} = params) do
     end_date =
       parse_single_date(query, params)
-      |> Timex.end_of_year()
+      |> Plausible.Times.end_of_year()
 
-    start_date = Timex.beginning_of_year(end_date)
+    start_date = Plausible.Times.beginning_of_year(end_date)
 
     datetime_range =
       DateTimeRange.new!(start_date, end_date, site.timezone)
       |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "year", utc_time_range: datetime_range)
+    struct!(query, input_date_range: :year, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "all"}) do
+  defp put_input_date_range(query, site, %{"period" => "all"}) do
     today = today(query)
     start_date = Plausible.Sites.stats_start_date(site) || today
 
     datetime_range =
       DateTimeRange.new!(start_date, today, site.timezone) |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "all", utc_time_range: datetime_range)
+    struct!(query, input_date_range: :all, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, %{"period" => "custom", "from" => from, "to" => to} = params) do
+  defp put_input_date_range(
+         query,
+         site,
+         %{"period" => "custom", "from" => from, "to" => to} = params
+       ) do
     new_params =
       params
       |> Map.drop(["from", "to"])
       |> Map.put("date", Enum.join([from, to], ","))
 
-    put_period(query, site, new_params)
+    put_input_date_range(query, site, new_params)
   end
 
-  defp put_period(query, site, %{"period" => "custom", "date" => date}) do
+  defp put_input_date_range(query, site, %{"period" => "custom", "date" => date}) do
     [from, to] = String.split(date, ",")
     from_date = Date.from_iso8601!(String.trim(from))
     to_date = Date.from_iso8601!(String.trim(to))
@@ -177,11 +214,11 @@ defmodule Plausible.Stats.Legacy.QueryBuilder do
       DateTimeRange.new!(from_date, to_date, site.timezone)
       |> DateTimeRange.to_timezone("Etc/UTC")
 
-    struct!(query, period: "custom", utc_time_range: datetime_range)
+    struct!(query, input_date_range: :custom, utc_time_range: datetime_range)
   end
 
-  defp put_period(query, site, params) do
-    put_period(query, site, Map.merge(params, %{"period" => "30d"}))
+  defp put_input_date_range(query, site, params) do
+    put_input_date_range(query, site, Map.merge(params, %{"period" => "30d"}))
   end
 
   defp put_timezone(query, site) do
@@ -196,9 +233,14 @@ defmodule Plausible.Stats.Legacy.QueryBuilder do
     end
   end
 
-  defp put_include_comparisons(query, site, params) do
-    comparisons = parse_comparison_params(site, params)
-    struct!(query, include: Map.put(query.include, :comparisons, comparisons))
+  defp put_include(query, params) do
+    include = parse_include(params["include"])
+
+    query
+    |> struct!(include: include)
+    |> Query.set_include(:compare, parse_include_compare(params))
+    |> Query.set_include(:compare_match_day_of_week, params["match_day_of_week"] == "true")
+    |> Query.set_include(:imports, params["with_imported"] == "true")
   end
 
   @doc """
@@ -227,42 +269,44 @@ defmodule Plausible.Stats.Legacy.QueryBuilder do
     iex> QueryBuilder.parse_order_by(~s([["visitors","asc"],["visit:source","desc"]]))
     [{:visitors, :asc}, {"visit:source", :desc}]
   """
-  def parse_order_by(order_by) when is_binary(order_by) do
-    case Jason.decode(order_by) do
-      {:ok, parsed} when is_list(parsed) ->
-        Enum.flat_map(parsed, &parse_order_by_pair/1)
-
-      _ ->
-        []
+  def parse_order_by(order_by) do
+    with true <- is_binary(order_by),
+         {:ok, order_by} <- JSON.decode(order_by),
+         {:ok, order_by} <- ApiQueryParser.parse_order_by(order_by) do
+      order_by
+    else
+      _ -> []
     end
   end
 
-  def parse_order_by(_) do
-    []
-  end
+  @doc """
+  ### Examples:
+    iex> Plausible.Stats.Legacy.QueryBuilder.parse_include(nil)
+    Plausible.Stats.ApiQueryParser.default_include()
 
-  defp parse_order_by_pair([metric_or_dimension, direction]) when direction in ["asc", "desc"] do
-    case Metrics.from_string(metric_or_dimension) do
-      {:ok, metric} -> [{metric, String.to_existing_atom(direction)}]
-      :error -> [{metric_or_dimension, String.to_existing_atom(direction)}]
-    end
-  end
+    iex> Plausible.Stats.Legacy.QueryBuilder.parse_include(~s({"total_rows": true}))
+    Map.merge(Plausible.Stats.ApiQueryParser.default_include(), %{total_rows: true})
+  """
+  def parse_include(include) do
+    include =
+      with true <- is_binary(include),
+           {:ok, include} <- JSON.decode(include),
+           {:ok, include} <- ApiQueryParser.parse_include(include) do
+        include
+      else
+        _ -> %{}
+      end
 
-  defp parse_order_by_pair(_) do
-    []
+    Plausible.Stats.ApiQueryParser.default_include()
+    |> Map.merge(include)
   end
 
   defp put_order_by(query, %{} = params) do
     struct!(query, order_by: parse_order_by(params["order_by"]))
   end
 
-  defp put_interval(%{:period => "all"} = query, params) do
-    interval = Map.get(params, "interval", Interval.default_for_date_range(query.utc_time_range))
-    struct!(query, interval: interval)
-  end
-
   defp put_interval(query, params) do
-    interval = Map.get(params, "interval", Interval.default_for_period(query.period))
+    interval = Map.get(params, "interval", Interval.default_for_query(query))
     struct!(query, interval: interval)
   end
 
@@ -271,41 +315,31 @@ defmodule Plausible.Stats.Legacy.QueryBuilder do
   end
 
   defp today(query) do
-    query.now |> Timex.to_date()
+    query.now |> DateTime.to_date()
   end
 
   defp parse_single_date(query, params) do
     case params["date"] do
-      "today" -> query.now |> Timex.to_date()
+      "today" -> query.now |> DateTime.to_date()
       date when is_binary(date) -> Date.from_iso8601!(date)
       _ -> today(query)
     end
   end
 
-  def parse_comparison_params(_site, %{"period" => period}) when period in ~w(realtime all),
+  defp parse_include_compare(%{"period" => period}) when period in ~w(realtime all),
     do: nil
 
-  def parse_comparison_params(_site, %{"comparison" => mode} = params)
-      when mode in ["previous_period", "year_over_year"] do
-    %{
-      mode: mode,
-      match_day_of_week: params["match_day_of_week"] == "true"
-    }
+  defp parse_include_compare(%{"comparison" => "previous_period"}), do: :previous_period
+  defp parse_include_compare(%{"comparison" => "year_over_year"}), do: :year_over_year
+
+  # Stats API v1
+  defp parse_include_compare(%{"compare" => "previous_period"}), do: :previous_period
+
+  defp parse_include_compare(%{"comparison" => "custom"} = params) do
+    from_date = Date.from_iso8601!(params["compare_from"])
+    to_date = Date.from_iso8601!(params["compare_to"])
+    {:date_range, from_date, to_date}
   end
 
-  def parse_comparison_params(site, %{"comparison" => "custom"} = params) do
-    {:ok, date_range} =
-      Filters.QueryParser.parse_date_range_pair(site, [
-        params["compare_from"],
-        params["compare_to"]
-      ])
-
-    %{
-      mode: "custom",
-      date_range: date_range,
-      match_day_of_week: params["match_day_of_week"] == "true"
-    }
-  end
-
-  def parse_comparison_params(_site, _options), do: nil
+  defp parse_include_compare(_options), do: nil
 end

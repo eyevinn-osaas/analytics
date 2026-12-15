@@ -1,12 +1,11 @@
 defmodule Plausible.Workers.NotifyExportedAnalyticsTest do
-  use Plausible
   use Plausible.DataCase
   use Bamboo.Test
 
   describe "perform/1" do
     setup do
-      user = insert(:user)
-      site = insert(:site, members: [user])
+      user = new_user()
+      site = new_site(owner: user)
       {:ok, user: user, site: site}
     end
 
@@ -27,6 +26,7 @@ defmodule Plausible.Workers.NotifyExportedAnalyticsTest do
 
       assert_receive {:delivered_email, email}
       assert email.html_body =~ "was unsuccessful."
+      assert email.text_body =~ "was unsuccessful."
     end
   end
 end

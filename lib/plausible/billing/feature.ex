@@ -17,9 +17,6 @@ defmodule Plausible.Billing.Feature do
     * `:toggle_field` - the field in the %Plausible.Site{} schema that toggles
     the feature. If `nil` or not set, toggle/2 silently returns `:ok`
 
-    * `:free` - if set to `true`, makes the `check_availability/1` function
-    always return `:ok` (no matter the user's subscription status)
-
   Functions defined by `__using__` can be overridden if needed.
   """
 
@@ -39,16 +36,12 @@ defmodule Plausible.Billing.Feature do
   @callback toggle_field() :: atom()
 
   @doc """
-  Returns whether the feature is free to use or not.
-  """
-  @callback free?() :: boolean()
-
-  @doc """
   Toggles the feature on and off for a site. Returns
   `{:error, :upgrade_required}` when toggling a feature the site owner does not
   have access to.
   """
-  @callback toggle(Plausible.Site.t(), Keyword.t()) :: :ok | {:error, :upgrade_required}
+  @callback toggle(Plausible.Site.t(), Plausible.Auth.User.t(), Keyword.t()) ::
+              :ok | {:error, :upgrade_required}
 
   @doc """
   Checks whether a feature is enabled or not. Returns false when the feature is
@@ -64,17 +57,22 @@ defmodule Plausible.Billing.Feature do
   @callback opted_out?(Plausible.Site.t()) :: boolean()
 
   @doc """
-  Checks whether the site owner or the user plan includes the given feature.
+  Checks whether the team or the team plan includes the given feature.
   """
-  @callback check_availability(Plausible.Auth.User.t() | Plausible.Teams.Team.t() | nil) ::
+  @callback check_availability(Plausible.Teams.Team.t() | nil) ::
               :ok | {:error, :upgrade_required} | {:error, :not_implemented}
 
   @features [
-    Plausible.Billing.Feature.Goals,
-    Plausible.Billing.Feature.StatsAPI,
     Plausible.Billing.Feature.Props,
+    Plausible.Billing.Feature.SharedLinks,
     Plausible.Billing.Feature.Funnels,
-    Plausible.Billing.Feature.RevenueGoals
+    Plausible.Billing.Feature.Goals,
+    Plausible.Billing.Feature.RevenueGoals,
+    Plausible.Billing.Feature.SiteSegments,
+    Plausible.Billing.Feature.SitesAPI,
+    Plausible.Billing.Feature.StatsAPI,
+    Plausible.Billing.Feature.SSO,
+    Plausible.Billing.Feature.ConsolidatedView
   ]
 
   # Generate a union type for features
@@ -115,12 +113,9 @@ defmodule Plausible.Billing.Feature do
       def toggle_field, do: Keyword.get(unquote(opts), :toggle_field)
 
       @impl true
-      def free?, do: Keyword.get(unquote(opts), :free, false)
-
-      @impl true
       def enabled?(%Plausible.Site{} = site) do
-        site = Plausible.Repo.preload(site, :owner)
-        check_availability(site.owner) == :ok && !opted_out?(site)
+        site = Plausible.Repo.preload(site, :team)
+        check_availability(site.team) == :ok && !opted_out?(site)
       end
 
       @impl true
@@ -129,32 +124,23 @@ defmodule Plausible.Billing.Feature do
       end
 
       @impl true
-      def check_availability(%Plausible.Auth.User{} = user) do
-        cond do
-          free?() -> :ok
-          __MODULE__ in Quota.Limits.allowed_features_for(user) -> :ok
-          true -> {:error, :upgrade_required}
-        end
-      end
-
       def check_availability(team_or_nil) do
-        cond do
-          free?() -> :ok
-          __MODULE__ in Plausible.Teams.Billing.allowed_features_for(team_or_nil) -> :ok
-          true -> {:error, :upgrade_required}
+        if __MODULE__ in Plausible.Teams.Billing.allowed_features_for(team_or_nil) do
+          :ok
+        else
+          {:error, :upgrade_required}
         end
       end
 
       @impl true
-      def toggle(%Plausible.Site{} = site, opts \\ []) do
-        if toggle_field(), do: do_toggle(site, opts), else: :ok
+      def toggle(%Plausible.Site{} = site, %Plausible.Auth.User{} = user, opts \\ []) do
+        if toggle_field(), do: do_toggle(site, user, opts), else: :ok
       end
 
-      defp do_toggle(%Plausible.Site{} = site, opts) do
-        site = Plausible.Repo.preload(site, :owner)
+      defp do_toggle(%Plausible.Site{} = site, user, opts) do
         override = Keyword.get(opts, :override)
         toggle = if is_boolean(override), do: override, else: !Map.fetch!(site, toggle_field())
-        availability = if toggle, do: check_availability(site.owner), else: :ok
+        availability = if toggle, do: check_availability(site.team), else: :ok
 
         case availability do
           :ok ->
@@ -192,8 +178,7 @@ defmodule Plausible.Billing.Feature.Goals do
   use Plausible.Billing.Feature,
     name: :goals,
     display_name: "Goals",
-    toggle_field: :conversions_enabled,
-    free: true
+    toggle_field: :conversions_enabled
 end
 
 defmodule Plausible.Billing.Feature.Props do
@@ -204,44 +189,68 @@ defmodule Plausible.Billing.Feature.Props do
     toggle_field: :props_enabled
 end
 
+defmodule Plausible.Billing.Feature.SharedLinks do
+  @moduledoc false
+  use Plausible.Billing.Feature,
+    name: :shared_links,
+    display_name: "Shared Links"
+end
+
+defmodule Plausible.Billing.Feature.SiteSegments do
+  @moduledoc false
+  use Plausible.Billing.Feature,
+    name: :site_segments,
+    display_name: "Shared Segments"
+end
+
 defmodule Plausible.Billing.Feature.StatsAPI do
+  use Plausible
+
   @moduledoc false
   use Plausible.Billing.Feature,
     name: :stats_api,
     display_name: "Stats API"
+end
 
-  if Plausible.ee?() do
-    @impl true
-    @doc """
-    Checks whether the user has access to Stats API or not.
+defmodule Plausible.Billing.Feature.SitesAPI do
+  use Plausible
 
-    Before the business tier, users who had not yet started their trial had
-    access to Stats API. With the business tier work, access is blocked and they
-    must either start their trial or subscribe to a plan. This is common when a
-    site owner invites a new user. In such cases, using the owner's API key is
-    recommended.
-    """
-    def check_availability(%Plausible.Auth.User{} = user) do
-      user = Plausible.Users.with_subscription(user)
-      unlimited_trial? = is_nil(user.trial_expiry_date)
-      subscription? = Plausible.Billing.Subscriptions.active?(user.subscription)
+  @moduledoc false
+  use Plausible.Billing.Feature,
+    name: :sites_api,
+    display_name: "Sites API"
+end
 
-      pre_business_tier_account? =
-        NaiveDateTime.before?(user.inserted_at, Plausible.Billing.Plans.business_tier_launch())
+defmodule Plausible.Billing.Feature.SSO do
+  use Plausible
 
-      cond do
-        !subscription? && unlimited_trial? && pre_business_tier_account? ->
-          :ok
+  @moduledoc false
+  use Plausible.Billing.Feature,
+    name: :sso,
+    display_name: "Single Sign-On"
+end
 
-        !subscription? && unlimited_trial? && !pre_business_tier_account? ->
-          {:error, :upgrade_required}
+defmodule Plausible.Billing.Feature.ConsolidatedView do
+  use Plausible
 
-        true ->
-          super(user)
-      end
+  @moduledoc false
+  use Plausible.Billing.Feature,
+    name: :consolidated_view,
+    display_name: "Consolidated View"
+end
+
+defmodule Plausible.Billing.Feature.Teams do
+  @moduledoc """
+  Unlike other feature modules, this one only exists to make feature gating
+  settings views more convenient. Other than that, it's not even considered
+  a feature on its own. The real access to "Teams" is controlled by the
+  team member limit.
+  """
+  def check_availability(team) do
+    if Plausible.Teams.Billing.solo?(team) do
+      {:error, :upgrade_required}
+    else
+      :ok
     end
-  else
-    @impl true
-    def check_availability(_user), do: :ok
   end
 end

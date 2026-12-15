@@ -2,7 +2,7 @@ defmodule Plausible.Stats.GoalSuggestions do
   @moduledoc false
 
   alias Plausible.{Repo, ClickhouseRepo}
-  alias Plausible.Stats.Query
+  alias Plausible.Stats.{Query, QueryBuilder}
   import Plausible.Stats.Base
   import Ecto.Query
 
@@ -26,10 +26,7 @@ defmodule Plausible.Stats.GoalSuggestions do
   def suggest_event_names(site, search_input, opts \\ []) do
     matches = "%#{search_input}%"
 
-    site =
-      site
-      |> Repo.preload(:goals)
-      |> Plausible.Imported.load_import_data()
+    site = Repo.preload(site, goals: Plausible.Goals.for_site_query())
 
     excluded =
       opts
@@ -38,13 +35,20 @@ defmodule Plausible.Stats.GoalSuggestions do
 
     limit = Keyword.get(opts, :limit, 25)
 
-    params = %{"with_imported" => "true", "period" => "6mo"}
-    query = Query.from(site, params)
+    to_date = Date.utc_today()
+    from_date = Date.shift(to_date, month: -6)
+
+    query =
+      QueryBuilder.build!(site,
+        input_date_range: {:date_range, from_date, to_date},
+        metrics: [:pageviews],
+        include: [imports: true]
+      )
 
     native_q =
-      from(e in base_event_query(site, query),
+      from(e in base_event_query(query),
         where: fragment("? ilike ?", e.name, ^matches),
-        where: e.name != "pageview",
+        where: e.name not in ["pageview", "engagement"],
         where: fragment("trim(?)", e.name) != "",
         where: e.name == fragment("trim(?)", e.name),
         where: e.name not in ^excluded,
@@ -62,7 +66,7 @@ defmodule Plausible.Stats.GoalSuggestions do
     imported_q =
       from(i in "imported_custom_events",
         where: i.site_id == ^site.id,
-        where: i.import_id in ^site.complete_import_ids,
+        where: i.import_id in ^Plausible.Imported.complete_import_ids(site),
         where: i.date >= ^date_range.first and i.date <= ^date_range.last,
         where: i.visitors > 0,
         where: fragment("? ilike ?", i.name, ^matches),

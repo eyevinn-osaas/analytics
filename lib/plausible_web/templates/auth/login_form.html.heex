@@ -1,11 +1,11 @@
 <.focus_box>
   <:title>
-    <%= Phoenix.Flash.get(@flash, :login_title) || "Enter your account credentials" %>
+    {Phoenix.Flash.get(@flash, :login_title) || "Enter your account credentials"}
   </:title>
   <:subtitle>
     <%= if Phoenix.Flash.get(@flash, :login_instructions) do %>
       <p class="text-gray-500 mt-1 mb-2">
-        <%= Phoenix.Flash.get(@flash, :login_instructions) %>
+        {Phoenix.Flash.get(@flash, :login_instructions)}
       </p>
     <% end %>
   </:subtitle>
@@ -29,9 +29,11 @@
       />
     </div>
 
-    <%= if @conn.assigns[:error] do %>
-      <div class="text-red-500 mt-4"><%= @conn.assigns[:error] %></div>
+    <%= if login_error = Phoenix.Flash.get(@flash, :login_error) do %>
+      <div class="text-red-500 mt-4">{login_error}</div>
     <% end %>
+
+    <.input type="hidden" field={f[:return_to]} />
 
     <.button class="w-full" type="submit">Log in</.button>
   </.form>
@@ -46,6 +48,20 @@
           Register
         </.styled_link>
         instead.
+      </:item>
+      <:item :if={ee?()}>
+        <%= on_ee do %>
+          Have a Single Sign-on account?
+          <.styled_link href={
+            Routes.sso_path(@conn, :login_form,
+              return_to: @conn.params["return_to"],
+              prefer: "manual"
+            )
+          }>
+            Sign in here
+          </.styled_link>
+          instead.
+        <% end %>
       </:item>
       <:item>
         Forgot password?
